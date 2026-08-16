@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Literal
@@ -259,7 +259,7 @@ class RagServiceClient:
         query: str,
         history: list[InternalHistoryMessage],
         retrieval_config_version: str,
-    ) -> AsyncIterator[AnswerStreamEvent]:
+    ) -> AsyncGenerator[AnswerStreamEvent, None]:
         """Stream the internal answers:stream endpoint and validate each SSE event."""
         request = _InternalAnswerRequest(
             trace_id=trace_id,

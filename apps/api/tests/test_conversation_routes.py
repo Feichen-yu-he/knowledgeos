@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,6 +48,7 @@ from modules.knowledge_base.models import (
 )
 from modules.tenant.models import Tenant
 from repositories.session import AsyncSessionLocal, dispose_engine
+from services.answer_stream import stream_answer_events
 
 
 @dataclass(frozen=True, slots=True)
@@ -870,3 +872,164 @@ async def test_feedback_upsert_and_authorization(
         f"/api/v1/messages/{assistant_message_id}/feedback", json={"rating": "helpful"}
     )
     assert hidden_feedback.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_client_disconnect_finalizes_cancelled(
+    conversation_test_data: ConversationTestData,
+) -> None:
+    data = conversation_test_data
+    conversation_id = uuid4()
+    async with AsyncSessionLocal() as session:
+        conversation = Conversation(
+            id=conversation_id,
+            tenant_id=data.tenant_id,
+            created_by_user_id=data.member_user_id,
+            knowledge_base_scope=[str(data.member_knowledge_base_id)],
+        )
+        session.add(conversation)
+        await session.flush()
+        rag_run = RagRun(
+            tenant_id=data.tenant_id,
+            conversation_id=conversation_id,
+            knowledge_base_scope=[str(data.member_knowledge_base_id)],
+        )
+        session.add(rag_run)
+        await session.flush()
+        assistant = Message(
+            tenant_id=data.tenant_id,
+            conversation_id=conversation_id,
+            ordinal=0,
+            role=MessageRole.ASSISTANT,
+            content="",
+            status=MessageStatus.STREAMING,
+            trace_id="disconnect-trace",
+            rag_run_id=rag_run.id,
+        )
+        session.add(assistant)
+        await session.flush()
+        assistant_id = assistant.id
+        rag_run_id = rag_run.id
+        await session.commit()
+
+    class DisconnectedRequest:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def is_disconnected(self) -> bool:
+            self.calls += 1
+            return self.calls > 1
+
+    class SlowClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def stream_answer(self, **kwargs: object):  # type: ignore[no-untyped-def]
+            try:
+                yield AnswerStreamEvent("status", InternalStatusData(stage="retrieving"))
+                await asyncio.Event().wait()
+            finally:
+                self.closed = True
+
+    client = SlowClient()
+    chunks: list[str] = []
+    async for chunk in stream_answer_events(
+        tenant_id=data.tenant_id,
+        user_id=data.member_user_id,
+        role_codes=(),
+        trace_id="disconnect-trace",
+        conversation_id=conversation_id,
+        allowed_scope=[data.member_knowledge_base_id],
+        history=[],
+        query="policy",
+        assistant_message_id=assistant_id,
+        rag_run_id=rag_run_id,
+        settings=get_settings(),
+        client_factory=lambda: client,
+        request=DisconnectedRequest(),
+    ):
+        chunks.append(chunk)
+
+    assert len(chunks) == 1
+    assert client.closed is True
+
+    async with AsyncSessionLocal() as session:
+        assistant = await session.get(Message, assistant_id)
+        run = await session.get(RagRun, rag_run_id)
+    assert assistant is not None
+    assert assistant.status is MessageStatus.CANCELLED
+    assert run is not None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_shield_finalizes_cancelled(
+    conversation_test_data: ConversationTestData,
+) -> None:
+    """A CancelledError (from the middleware cancel scope) still persists cancelled."""
+    data = conversation_test_data
+    conversation_id = uuid4()
+    async with AsyncSessionLocal() as session:
+        conversation = Conversation(
+            id=conversation_id,
+            tenant_id=data.tenant_id,
+            created_by_user_id=data.member_user_id,
+            knowledge_base_scope=[str(data.member_knowledge_base_id)],
+        )
+        session.add(conversation)
+        await session.flush()
+        rag_run = RagRun(
+            tenant_id=data.tenant_id,
+            conversation_id=conversation_id,
+            knowledge_base_scope=[str(data.member_knowledge_base_id)],
+        )
+        session.add(rag_run)
+        await session.flush()
+        assistant = Message(
+            tenant_id=data.tenant_id,
+            conversation_id=conversation_id,
+            ordinal=0,
+            role=MessageRole.ASSISTANT,
+            content="",
+            status=MessageStatus.STREAMING,
+            trace_id="shield-trace",
+            rag_run_id=rag_run.id,
+        )
+        session.add(assistant)
+        await session.flush()
+        assistant_id = assistant.id
+        rag_run_id = rag_run.id
+        await session.commit()
+
+    class NeverDisconnectedRequest:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    class SlowClient:
+        async def stream_answer(self, **kwargs: object):  # type: ignore[no-untyped-def]
+            yield AnswerStreamEvent("status", InternalStatusData(stage="retrieving"))
+            await asyncio.Event().wait()
+
+    generator = stream_answer_events(
+        tenant_id=data.tenant_id,
+        user_id=data.member_user_id,
+        role_codes=(),
+        trace_id="shield-trace",
+        conversation_id=conversation_id,
+        allowed_scope=[data.member_knowledge_base_id],
+        history=[],
+        query="policy",
+        assistant_message_id=assistant_id,
+        rag_run_id=rag_run_id,
+        settings=get_settings(),
+        client_factory=lambda: SlowClient(),
+        request=NeverDisconnectedRequest(),
+    )
+    await generator.__anext__()
+
+    with pytest.raises(asyncio.CancelledError):
+        await generator.athrow(asyncio.CancelledError())
+
+    async with AsyncSessionLocal() as session:
+        assistant = await session.get(Message, assistant_id)
+    assert assistant is not None
+    assert assistant.status is MessageStatus.CANCELLED

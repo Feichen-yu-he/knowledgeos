@@ -12,9 +12,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from uuid import UUID
 
+from fastapi import Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -27,6 +28,7 @@ from api.schemas.conversation import (
     StatusEvent,
 )
 from clients.rag_service import (
+    AnswerStreamEvent,
     InternalCompletedData,
     InternalHistoryMessage,
     RagServiceClient,
@@ -49,6 +51,14 @@ logger = logging.getLogger(__name__)
 NO_SCOPE_MESSAGE = "当前已授权知识库中没有可用资料，无法回答该问题。"
 NO_EVIDENCE_MESSAGE = "当前已授权知识库中没有足以支持该问题的有效资料，无法回答。"
 ANSWER_UNAVAILABLE_MESSAGE = "回答生成失败，请稍后重试。"
+
+# Poll interval for detecting a client disconnect during silent phases (rerank,
+# provider stall) where no SSE event arrives for seconds.
+DISCONNECT_POLL_SECONDS = 1.0
+
+
+class ClientDisconnectedError(Exception):
+    """Raised internally when the browser disconnects mid-stream."""
 
 
 def format_sse(event: str, data: BaseModel) -> str:
@@ -77,6 +87,7 @@ async def stream_answer_events(
     rag_run_id: UUID,
     settings: Settings,
     client_factory: Callable[[], RagServiceClient],
+    request: Request,
 ) -> AsyncIterator[str]:
     """Relay one RAG answer stream to the browser as public SSE, failing closed."""
     try:
@@ -104,15 +115,18 @@ async def stream_answer_events(
         client = client_factory()
         async with AsyncSessionLocal() as session:
             try:
-                async for event in client.stream_answer(
-                    trace_id=trace_id,
-                    actor_user_id=user_id,
-                    actor_tenant_id=tenant_id,
-                    actor_role_codes=role_codes,
-                    knowledge_base_ids=allowed_scope,
-                    query=query,
-                    history=history,
-                    retrieval_config_version=settings.rag_retrieval_config_version,
+                async for event in _iter_events_with_disconnect(
+                    client.stream_answer(
+                        trace_id=trace_id,
+                        actor_user_id=user_id,
+                        actor_tenant_id=tenant_id,
+                        actor_role_codes=role_codes,
+                        knowledge_base_ids=allowed_scope,
+                        query=query,
+                        history=history,
+                        retrieval_config_version=settings.rag_retrieval_config_version,
+                    ),
+                    request=request,
                 ):
                     if event.kind == "status":
                         yield format_sse(
@@ -172,6 +186,17 @@ async def stream_answer_events(
                             ),
                         )
                         return
+            except ClientDisconnectedError:
+                logger.info(
+                    "client_disconnected trace_id=%s conversation_id=%s", trace_id, conversation_id
+                )
+                await _finalize_cancelled(
+                    session,
+                    tenant_id=tenant_id,
+                    assistant_message_id=assistant_message_id,
+                    rag_run_id=rag_run_id,
+                )
+                return
             except RagServiceUnavailableError as error:
                 logger.warning("rag_answer_unavailable trace_id=%s category=%s", trace_id, error)
                 await session.rollback()
@@ -203,8 +228,12 @@ async def stream_answer_events(
         logger.info(
             "answer_stream_cancelled trace_id=%s conversation_id=%s", trace_id, conversation_id
         )
-        with contextlib.suppress(Exception):
-            await _finalize_cancelled_fresh(tenant_id, assistant_message_id, rag_run_id)
+        try:
+            await asyncio.shield(
+                _finalize_cancelled_fresh(tenant_id, assistant_message_id, rag_run_id)
+            )
+        except asyncio.CancelledError:
+            logger.warning("cancelled_finalize_shield_interrupted trace_id=%s", trace_id)
         raise
     except Exception:  # noqa: BLE001 - fail closed on any unexpected stream error
         logger.exception("answer_stream_failed trace_id=%s", trace_id)
@@ -215,6 +244,42 @@ async def stream_answer_events(
                 code="internal_error", message=ANSWER_UNAVAILABLE_MESSAGE, trace_id=trace_id
             ),
         )
+
+
+async def _iter_events_with_disconnect(
+    stream: AsyncGenerator[AnswerStreamEvent, None],
+    *,
+    request: Request,
+) -> AsyncGenerator[AnswerStreamEvent, None]:
+    """Yield answer events, checking for client disconnect every poll interval.
+
+    The disconnect check runs before every awaited event (so a burst of deltas can
+    be interrupted immediately) and, via the poll timeout, during silent phases
+    such as reranking. On disconnect the generator raises
+    :class:`ClientDisconnectedError`; the upstream RAG stream is closed in the
+    ``finally`` block either way.
+    """
+    iterator = stream.__aiter__()
+    pending = asyncio.create_task(iterator.__anext__())
+    try:
+        while True:
+            if await request.is_disconnected():
+                raise ClientDisconnectedError
+            done, _ = await asyncio.wait({pending}, timeout=DISCONNECT_POLL_SECONDS)
+            if pending not in done:
+                continue
+            try:
+                event = pending.result()
+            except StopAsyncIteration:
+                return
+            pending = asyncio.create_task(iterator.__anext__())
+            yield event
+    finally:
+        pending.cancel()
+        with contextlib.suppress(Exception):
+            await asyncio.gather(pending, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            await stream.aclose()
 
 
 async def _relay_completed(

@@ -153,6 +153,7 @@ async def post_message_stream(
         rag_run_id=turn.reserved.rag_run_id,
         settings=settings,
         client_factory=rag_answer_client_factory,
+        request=request,
     )
     return build_answer_stream_response(generator)
 
