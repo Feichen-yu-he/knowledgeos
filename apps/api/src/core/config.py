@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     rag_stream_timeout_seconds: float = Field(default=300, gt=0, le=600)
     # Fixed server-side retrieval configuration version sent to the internal
     # answers:stream endpoint; the RAG service rejects unknown versions.
-    rag_retrieval_config_version: str = Field(default="v1", min_length=1, max_length=64)
+    rag_retrieval_config_version: str = Field(default="v2", min_length=1, max_length=64)
     # Maximum number of already-persisted messages included as short-term history.
     rag_history_limit: int = Field(default=6, ge=1, le=8)
     retrieval_default_top_k: int = Field(default=8, ge=1, le=20)

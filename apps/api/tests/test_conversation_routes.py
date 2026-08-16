@@ -507,7 +507,7 @@ async def test_stream_completed_relays_sse_and_persists(
     }
     assert fake.calls[0]["knowledge_base_ids"] == [conversation_test_data.member_knowledge_base_id]
     assert fake.calls[0]["actor_user_id"] == conversation_test_data.member_user_id
-    assert fake.calls[0]["retrieval_config_version"] == "v1"
+    assert fake.calls[0]["retrieval_config_version"] == "v2"
 
     async with AsyncSessionLocal() as session:
         assistant = await session.scalar(
@@ -539,7 +539,7 @@ async def test_stream_completed_relays_sse_and_persists(
     assert run is not None
     assert run.result_type is ResultType.ANSWERED
     assert run.keyword_candidate_count == 10
-    assert run.rag_pipeline_version == "v1"
+    assert run.rag_pipeline_version == "v2"
 
 
 @pytest.mark.asyncio
