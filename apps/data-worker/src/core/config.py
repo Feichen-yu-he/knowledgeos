@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     # Second-stage reranker prewarm: model-init downloads it into the shared model cache.
     reranker_model_name: str = "BAAI/bge-reranker-v2-m3"
     reranker_device: str = "cpu"
+    reranker_max_length: int = Field(default=512, ge=64, le=4096)
 
     @property
     def consumer_name(self) -> str:
