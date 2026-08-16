@@ -225,7 +225,7 @@ async def begin_message_turn(
         query=query,
         trace_id=trace_id,
         allowed_scope=allowed_scope,
-        rag_pipeline_version=settings.rag_retrieval_config_version,
+        rag_pipeline_version=settings.rag_pipeline_version,
     )
 
     if conversation.title is None:
