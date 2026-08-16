@@ -8,6 +8,7 @@ from core.errors import ProcessingError
 from parsers.document_parser import parse_document
 from parsers.models import ParsedDocument, ParsedSegment
 from processing.chunking import clean_and_chunk
+from processing.tokenization import normalize_search_text
 
 
 def test_pdf_parser_keeps_page_numbers() -> None:
@@ -88,3 +89,12 @@ def test_chunk_metadata_primitives_are_stable_and_overlapped() -> None:
     assert all(len(chunk.content_hash) == 64 for chunk in chunks)
     assert chunks[0].content_hash == hashlib.sha256(chunks[0].content.encode()).hexdigest()
     assert chunks[0].content[-120:] == chunks[1].content[:120]
+
+
+def test_chunk_search_text_is_normalized_from_content() -> None:
+    segment = ParsedSegment(
+        text="错误码 ERR-1001 表示数据库连接失败。", title=None, section_path=[]
+    )
+    chunks = clean_and_chunk(ParsedDocument([segment]), target_size=700, overlap=120)
+    assert len(chunks) == 1
+    assert chunks[0].search_text == normalize_search_text(chunks[0].content)

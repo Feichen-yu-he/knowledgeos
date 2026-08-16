@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from core.errors import ProcessingError
 from parsers.models import ParsedDocument, ParsedSegment
+from processing.tokenization import normalize_search_text
 
 CHUNKER_VERSION = "sprint0-structure-v1"
 
@@ -16,6 +17,7 @@ CHUNKER_VERSION = "sprint0-structure-v1"
 class Chunk:
     ordinal: int
     content: str
+    search_text: str
     content_hash: str
     title: str | None
     section_path: list[str]
@@ -38,6 +40,7 @@ def clean_and_chunk(document: ParsedDocument, *, target_size: int, overlap: int)
                 Chunk(
                     ordinal=len(chunks),
                     content=text,
+                    search_text=normalize_search_text(text),
                     content_hash=hashlib.sha256(text.encode()).hexdigest(),
                     title=segment.title,
                     section_path=segment.section_path,

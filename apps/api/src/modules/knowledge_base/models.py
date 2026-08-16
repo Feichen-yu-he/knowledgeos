@@ -42,7 +42,15 @@ class KnowledgeBase(Base):
     __tablename__ = "knowledge_bases"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_knowledge_bases_tenant_id"),
-        UniqueConstraint("tenant_id", "name", name="uq_knowledge_bases_tenant_name"),
+        # Soft-deleted knowledge bases release their (tenant_id, name) pair so the
+        # name can be reused after deletion; only non-deleted rows stay unique.
+        Index(
+            "uq_knowledge_bases_tenant_name_live",
+            "tenant_id",
+            "name",
+            unique=True,
+            postgresql_where=text("status <> 'deleted'"),
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "created_by_user_id"],
             ["users.tenant_id", "users.id"],
@@ -97,11 +105,14 @@ class KnowledgeBaseMember(Base):
             name="fk_kb_members_user_same_tenant",
             ondelete="CASCADE",
         ),
+        # Explicit name keeps the model aligned with the index migration 0001
+        # created (the column-level default would render a different name).
+        Index("ix_kb_members_tenant_id", "tenant_id"),
         Index("ix_kb_members_tenant_user", "tenant_id", "user_id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    tenant_id: Mapped[UUID] = mapped_column(nullable=False, index=True)
+    tenant_id: Mapped[UUID] = mapped_column(nullable=False)
     knowledge_base_id: Mapped[UUID] = mapped_column(nullable=False)
     user_id: Mapped[UUID] = mapped_column(nullable=False)
     member_role: Mapped[KnowledgeBaseMemberRole] = mapped_column(

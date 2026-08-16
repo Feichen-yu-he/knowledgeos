@@ -7,9 +7,13 @@ from functools import lru_cache
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from retrieval.prompts import PROMPT_VERSIONS
+
+SUPPORTED_LLM_PROVIDERS = frozenset({"deepseek"})
+
 
 class Settings(BaseSettings):
-    """Settings intentionally exclude browser authentication and database configuration."""
+    """Settings intentionally exclude browser authentication and business database writes."""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -31,6 +35,36 @@ class Settings(BaseSettings):
     retrieval_default_top_k: int = Field(default=8, ge=1, le=20)
     retrieval_max_top_k: int = Field(default=20, ge=1, le=20)
 
+    # --- Second stage: hybrid retrieval / reranking / generation ---
+    rag_database_url: str = ""
+    keyword_retrieval_top_k: int = Field(default=40, ge=1, le=200)
+    keyword_query_max_tokens: int = Field(default=32, ge=1, le=128)
+    vector_retrieval_top_k: int = Field(default=40, ge=1, le=200)
+    rrf_k: int = Field(default=60, ge=1, le=1000)
+    hybrid_candidate_limit: int = Field(default=60, ge=1, le=200)
+    reranker_enabled: bool = True
+    reranker_model_name: str = "BAAI/bge-reranker-v2-m3"
+    reranker_model_version: str = "bge-reranker-v2-m3"
+    reranker_device: str = "cpu"
+    reranker_batch_size: int = Field(default=16, ge=1, le=128)
+    reranker_top_k: int = Field(default=8, ge=1, le=50)
+    evidence_min_score: float = Field(default=0.35, ge=0.0, le=1.0)
+    clarification_min_score: float = Field(default=0.15, ge=0.0, le=1.0)
+    context_max_evidence: int = Field(default=5, ge=1, le=8)
+    context_max_tokens: int = Field(default=6000, ge=1, le=32_768)
+    context_history_max_evidence: int = Field(default=3, ge=0, le=8)
+    prompt_version: str = "v1"
+    rag_pipeline_version: str = "v1"
+    retrieval_config_version: str = "v1"
+    llm_provider: str = "deepseek"
+    llm_base_url: str = "https://api.deepseek.com"
+    llm_api_key: SecretStr = SecretStr("")
+    llm_model: str = "deepseek-chat"
+    llm_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    llm_max_output_tokens: int = Field(default=1024, ge=64, le=8192)
+    llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    llm_history_max_messages: int = Field(default=6, ge=0, le=8)
+
     @model_validator(mode="after")
     def validate_collection_version_and_limits(self) -> Settings:
         """Keep each configured version bound to its dedicated collection name."""
@@ -42,6 +76,18 @@ class Settings(BaseSettings):
             )
         if self.retrieval_default_top_k > self.retrieval_max_top_k:
             raise ValueError("RETRIEVAL_DEFAULT_TOP_K must not exceed RETRIEVAL_MAX_TOP_K")
+        if self.evidence_min_score < self.clarification_min_score:
+            raise ValueError("EVIDENCE_MIN_SCORE must not be below CLARIFICATION_MIN_SCORE")
+        if self.prompt_version not in PROMPT_VERSIONS:
+            raise ValueError(
+                f"PROMPT_VERSION must be one of {sorted(PROMPT_VERSIONS)!r}, "
+                f"got {self.prompt_version!r}"
+            )
+        if self.llm_provider not in SUPPORTED_LLM_PROVIDERS:
+            raise ValueError(
+                f"LLM_PROVIDER must be one of {sorted(SUPPORTED_LLM_PROVIDERS)!r}, "
+                f"got {self.llm_provider!r}"
+            )
         return self
 
 

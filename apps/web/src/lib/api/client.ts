@@ -30,7 +30,7 @@ export function isApiError(error: unknown): error is ApiError {
 
 const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "/api/v1";
 
-function createUrl(path: string, query?: RequestOptions["query"]): string {
+export function createUrl(path: string, query?: RequestOptions["query"]): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const url = new URL(`${apiBaseUrl}${normalizedPath}`, "http://knowledgeos.local");
 
@@ -47,7 +47,7 @@ function isJsonBody(body: RequestOptions["body"]): body is Record<string, unknow
   return Boolean(body) && typeof body === "object" && !(body instanceof FormData) && !(body instanceof URLSearchParams) && !(body instanceof Blob);
 }
 
-async function readResponseBody(response: Response): Promise<unknown> {
+export async function readResponseBody(response: Response): Promise<unknown> {
   if (response.status === 204) {
     return undefined;
   }
@@ -78,7 +78,12 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
   if (!response.ok) {
     const detail = typeof payload === "object" && payload !== null && "detail" in payload ? payload.detail : payload;
-    const message = typeof detail === "string" ? detail : `Request failed with status ${response.status}`;
+    const detailMessage = typeof detail === "string" ? detail : null;
+    const bodyMessage =
+      typeof payload === "object" && payload !== null && "message" in payload && typeof payload.message === "string"
+        ? payload.message
+        : null;
+    const message = detailMessage ?? bodyMessage ?? `Request failed with status ${response.status}`;
     throw new ApiError(message, response.status, detail);
   }
 

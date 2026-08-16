@@ -25,8 +25,8 @@ def _check_constraint_names(table_name: str) -> set[str]:
     }
 
 
-def test_metadata_includes_all_sprint_zero_domain_tables() -> None:
-    assert len(ALL_MODELS) == 10
+def test_metadata_includes_all_domain_tables() -> None:
+    assert len(ALL_MODELS) == 15
     assert set(Base.metadata.tables) == {
         "tenants",
         "users",
@@ -38,6 +38,11 @@ def test_metadata_includes_all_sprint_zero_domain_tables() -> None:
         "documents",
         "document_chunks",
         "ingestion_jobs",
+        "conversations",
+        "messages",
+        "rag_runs",
+        "message_citations",
+        "message_feedback",
     }
     for table_name in Base.metadata.tables:
         if table_name != "tenants":
@@ -54,6 +59,11 @@ def test_metadata_includes_all_sprint_zero_domain_tables() -> None:
         "documents": ("created_at", "updated_at", "deleted_at"),
         "document_chunks": ("created_at", "updated_at"),
         "ingestion_jobs": ("created_at", "started_at", "completed_at"),
+        "conversations": ("created_at", "updated_at"),
+        "messages": ("created_at",),
+        "rag_runs": ("created_at",),
+        "message_citations": ("created_at",),
+        "message_feedback": ("created_at", "updated_at"),
     }
     for table_name, column_names in timestamp_columns.items():
         for column_name in column_names:

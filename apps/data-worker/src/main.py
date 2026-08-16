@@ -13,6 +13,7 @@ from core.errors import FinalizationError
 from core.logging import configure_logging
 from embedding.bge_m3 import BgeM3Embedder
 from indexing.qdrant_index import QdrantIndex
+from processing.tokenization import warm_tokenization
 from repositories.database import make_repository
 from services.ingestion import IngestionService, ProcessingDisposition
 from storage.object_storage import ObjectStorage
@@ -79,6 +80,7 @@ async def run_worker(
     """Warm models first; only a successful preflight may create or consume a Redis group."""
     embedder = embedder_factory(settings)
     await asyncio.to_thread(embedder.warmup)
+    warm_tokenization()
     index = index_factory(settings)
     await index.ensure_collection()
     repository, engine = repository_factory(settings.database_url)

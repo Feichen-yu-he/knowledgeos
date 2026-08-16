@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/evaluation-sprint1-qa.v1.json",
+  "title": "KnowledgeOS Sprint 1 Q&A Evaluation Line v1",
+  "description": "Schema for one JSONL line in the second-stage Q&A evaluation set (docs/evaluation/sprint1-qa-v1.jsonl, to be produced by the E2E window following this contract). Each line is one reproducible case evaluated end-to-end: login as a designated user, ask the query in the named knowledge-base scope, and assert the expected outcome, citation requirements, and forbidden content.\n\nCategories and the required distribution are fixed in docs/evaluation/sprint1-qa.README.md; the validator script must enforce both the per-line structure and the category distribution. Evaluation assets never contain tenant ids, user ids, object keys, chunk ids, or credentials.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "category", "query", "knowledge_base_scope", "expected_outcome"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Unique, stable case id (for example Q01)."
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "qa_positive",
+        "exact_terms",
+        "paraphrased",
+        "multi_document_version",
+        "no_answer",
+        "low_relevance",
+        "conflicting",
+        "needs_clarification",
+        "same_tenant_non_member",
+        "cross_tenant",
+        "deleted_document",
+        "citation_correctness",
+        "citation_completeness",
+        "prompt_injection"
+      ],
+      "description": "Case family: positive Q&A; exact terms/codes/models/numbers; colloquial or synonymous phrasing; multi-document and version questions; no-answer; low-relevance; conflicting material; clarification required; same-tenant non-member isolation; cross-tenant isolation; deleted-document isolation; citation correctness; citation completeness; prompt injection defense."
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "knowledge_base_scope": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Named scope marker resolved by the evaluation harness to concrete knowledge-base ids in an isolated evaluation tenant (for example authorized_sample_kb)."
+    },
+    "expected_outcome": {
+      "type": "string",
+      "enum": [
+        "answered",
+        "refused_no_scope",
+        "refused_no_evidence",
+        "needs_clarification",
+        "degraded",
+        "failed"
+      ],
+      "description": "The result_type the final message must carry. Isolation cases expect a refusal that does not leak anything."
+    },
+    "expected_filename": {
+      "type": ["string", "null"],
+      "default": null,
+      "description": "For answered cases: at least one citation must come from this file."
+    },
+    "minimum_citations": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "For answered cases: the answer must carry at least this many server-valid citations."
+    },
+    "expected_citation_filenames": {
+      "type": ["array", "null"],
+      "default": null,
+      "items": { "type": "string" },
+      "description": "For citation correctness cases: the set of files whose evidence the answer is expected to cite."
+    },
+    "forbidden_citation_filenames": {
+      "type": ["array", "null"],
+      "default": null,
+      "items": { "type": "string" },
+      "description": "Files that must never appear in the answer's citations (version/tenant/deleted isolation)."
+    },
+    "forbidden_content": {
+      "type": ["array", "null"],
+      "default": null,
+      "items": { "type": "string" },
+      "description": "Substrings that must not appear in the final answer (for example injected instructions or out-of-scope facts)."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Optional rationale for the case, recorded for humans and regression triage."
+    }
+  }
+}

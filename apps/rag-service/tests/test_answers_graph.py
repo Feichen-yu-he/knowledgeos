@@ -1,0 +1,443 @@
+from __future__ import annotations
+
+import pytest
+
+from answering.service import AnswersService, RunSummary
+from api.schemas import AnswersStreamRequest, CompletedData, ErrorData, RefusalData
+from core.config import Settings
+from core.errors import ProviderErrorCategory
+from retrieval.context import Evidence
+from tests.fakes import (
+    EventCollector,
+    FakeChatProvider,
+    FakeKeywordRetriever,
+    FakeReranker,
+    FakeVectorRetriever,
+    make_answers_request,
+    make_candidate,
+    make_evidence_chunk,
+)
+
+
+def pipeline_settings(**overrides: object) -> Settings:
+    return Settings(rag_internal_service_token="test", **overrides)  # type: ignore[arg-type]
+
+
+def make_service(
+    settings: Settings,
+    *,
+    vector_chunks=None,
+    keyword_candidates=None,
+    vector_error: bool = False,
+    keyword_error: bool = False,
+    keyword_disabled: bool = False,
+    reranker: FakeReranker | None = None,
+    provider: FakeChatProvider | None = None,
+    history_evidence: list[Evidence] | None = None,
+) -> AnswersService:
+    return AnswersService(
+        settings,
+        vector_retriever=FakeVectorRetriever(vector_chunks, error=vector_error),
+        keyword_retriever=FakeKeywordRetriever(
+            keyword_candidates,
+            error=keyword_error,
+            disabled=keyword_disabled,
+            history_evidence=history_evidence,
+        ),
+        reranker=reranker or FakeReranker(),
+        provider=provider or FakeChatProvider(["结论成立 [E1]"]),
+    )
+
+
+async def run(
+    service: AnswersService, request: AnswersStreamRequest | None = None
+) -> tuple[RunSummary, EventCollector, AnswersService]:
+    collector = EventCollector()
+    summary = await service.run(request or make_answers_request(), collector)
+    return summary, collector, service
+
+
+def terminal_event(collector: EventCollector) -> tuple[str, dict]:
+    return collector.events[-1]
+
+
+@pytest.mark.asyncio
+async def test_happy_path_completes_with_citations_and_statistics() -> None:
+    tenant_id = make_answers_request().actor.tenant_id
+    kb_id = make_answers_request().knowledge_base_ids[0]
+    vector_chunks = [
+        make_evidence_chunk(
+            knowledge_base_id=kb_id,
+            score=0.9,
+            title="ST330-N 说明书",
+            section_path=["第二章"],
+            page_number=12,
+        ),
+        make_evidence_chunk(knowledge_base_id=kb_id, score=0.6),
+    ]
+    keyword_candidates = [
+        make_candidate(knowledge_base_id=kb_id),
+        make_candidate(knowledge_base_id=kb_id),
+    ]
+    provider = FakeChatProvider(["结论成立 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=vector_chunks,
+        keyword_candidates=keyword_candidates,
+        provider=provider,
+    )
+    request = make_answers_request(
+        actor={
+            "user_id": "00000000-0000-0000-0000-000000000001",
+            "tenant_id": str(tenant_id),
+            "role_codes": [],
+        },
+        knowledge_base_ids=[str(kb_id)],
+    )
+    summary, collector, _ = await run(service, request)
+
+    assert summary.result_type == "answered"
+    assert summary.keyword_candidate_count == 2
+    assert summary.vector_candidate_count == 2
+    assert summary.context_evidence_count >= 1
+    assert summary.degradation_reasons == ()
+
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    completed = CompletedData.model_validate(data)
+    assert completed.result_type == "answered"
+    assert completed.answer == "结论成立 [E1]。"
+    assert completed.trace_id == "trace-answers-1"
+    assert len(completed.citations) == 1
+    citation = completed.citations[0]
+    assert citation.evidence_id == "E1"
+    assert citation.document_version >= 1
+    assert completed.statistics.knowledge_base_count == 1
+    assert completed.statistics.keyword_candidate_count == 2
+    assert completed.statistics.vector_candidate_count == 2
+
+    event_names = [name for name, _ in collector.events]
+    assert event_names == ["status", "status", "status", "delta", "status", "completed"]
+    # The provider saw the versioned system prompt, the query, and the evidence block.
+    assert "证据" in provider.messages[0]["content"]
+    assert "ST330-N 保护测控单元有哪些告警功能？" in provider.messages[-1]["content"]
+    assert "【证据 E1】" in provider.messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_empty_scope_refuses_without_touching_any_model() -> None:
+    provider = FakeChatProvider()
+    service = make_service(pipeline_settings(), provider=provider)
+    summary, collector, _ = await run(service, make_answers_request(knowledge_base_ids=[]))
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    refusal = RefusalData.model_validate(data)
+    assert refusal.result_type == "refused_no_scope"
+    assert summary.result_type == "refused_no_scope"
+    assert provider.messages == []
+    assert summary.keyword_candidate_count == 0
+    assert summary.vector_candidate_count == 0
+
+
+@pytest.mark.asyncio
+async def test_no_evidence_from_either_channel_refuses() -> None:
+    provider = FakeChatProvider()
+    service = make_service(
+        pipeline_settings(), vector_chunks=[], keyword_candidates=[], provider=provider
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "refused_no_evidence"
+    assert summary.result_type == "refused_no_evidence"
+    assert provider.messages == []
+
+
+@pytest.mark.asyncio
+async def test_both_channels_failing_refuses_safely() -> None:
+    provider = FakeChatProvider()
+    service = make_service(
+        pipeline_settings(),
+        vector_error=True,
+        keyword_error=True,
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    refusal = RefusalData.model_validate(data)
+    assert refusal.result_type == "failed"
+    assert summary.result_type == "failed"
+    assert set(summary.degradation_reasons) == {
+        "vector_channel_failed",
+        "keyword_channel_failed",
+    }
+    assert provider.messages == []  # never fabricate without retrieval
+
+
+@pytest.mark.asyncio
+async def test_reranker_failure_degrades_to_rrf_order() -> None:
+    provider = FakeChatProvider(["回退后的答案 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        reranker=FakeReranker(error=True),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    completed = CompletedData.model_validate(data)
+    assert completed.result_type == "degraded"
+    assert completed.degradation_reasons == ["reranker_degraded"]
+    assert summary.result_type == "degraded"
+    degraded_statuses = [
+        status
+        for event_name, status in collector.events
+        if event_name == "status" and status["stage"] == "degraded"
+    ]
+    assert len(degraded_statuses) == 1
+    assert provider.messages  # still answered from RRF fallback
+
+
+@pytest.mark.asyncio
+async def test_vector_channel_failure_answers_degraded_from_keyword() -> None:
+    provider = FakeChatProvider(["仅关键词通道的答案 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_error=True,
+        keyword_candidates=[make_candidate()],
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    completed = CompletedData.model_validate(data)
+    assert completed.result_type == "degraded"
+    assert completed.degradation_reasons == ["vector_channel_failed"]
+    assert summary.result_type == "degraded"
+    assert completed.statistics.vector_candidate_count == 0
+    assert completed.statistics.keyword_candidate_count == 1
+
+
+@pytest.mark.asyncio
+async def test_keyword_channel_disabled_marks_degradation() -> None:
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        keyword_disabled=True,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    assert CompletedData.model_validate(data).degradation_reasons == ["keyword_channel_disabled"]
+    assert summary.result_type == "degraded"
+
+
+@pytest.mark.asyncio
+async def test_vector_failed_with_keyword_disabled_refuses_failed() -> None:
+    provider = FakeChatProvider()
+    service = make_service(
+        pipeline_settings(),
+        vector_error=True,
+        keyword_disabled=True,
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    refusal = RefusalData.model_validate(data)
+    assert refusal.result_type == "failed"
+    assert set(summary.degradation_reasons) == {
+        "vector_channel_failed",
+        "keyword_channel_disabled",
+    }
+    assert provider.messages == []
+
+
+@pytest.mark.asyncio
+async def test_vector_failed_but_keyword_searched_empty_refuses_no_evidence() -> None:
+    provider = FakeChatProvider()
+    service = make_service(
+        pipeline_settings(),
+        vector_error=True,
+        keyword_candidates=[],
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    refusal = RefusalData.model_validate(data)
+    assert refusal.result_type == "refused_no_evidence"
+    assert summary.degradation_reasons == ("vector_channel_failed",)
+    assert provider.messages == []
+
+
+@pytest.mark.asyncio
+async def test_mid_band_score_asks_for_clarification_without_generating() -> None:
+    provider = FakeChatProvider()
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        reranker=FakeReranker(scores=[0.2]),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+    assert summary.result_type == "needs_clarification"
+    assert provider.messages == []
+
+
+@pytest.mark.asyncio
+async def test_low_relevance_refuses_no_evidence() -> None:
+    provider = FakeChatProvider()
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        reranker=FakeReranker(scores=[0.05]),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "refused_no_evidence"
+    assert provider.messages == []
+
+
+@pytest.mark.asyncio
+async def test_invalid_citation_aborts_generation() -> None:
+    provider = FakeChatProvider(["答案 [E", "9] 伪造引用。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "failed"
+    assert summary.result_type == "failed"
+    assert [event_name for event_name, _ in collector.events].count("completed") == 0
+
+
+@pytest.mark.asyncio
+async def test_answer_without_any_citation_is_refused() -> None:
+    provider = FakeChatProvider(["没有任何引用的回答。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "failed"
+    assert summary.result_type == "failed"
+
+
+@pytest.mark.asyncio
+async def test_model_refusal_answer_maps_to_refused_no_evidence() -> None:
+    provider = FakeChatProvider(["无法回答。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "refused_no_evidence"
+    assert summary.result_type == "refused_no_evidence"
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_refuses_with_safe_message() -> None:
+    provider = FakeChatProvider(error=ProviderErrorCategory.RATE_LIMIT)
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    refusal = RefusalData.model_validate(data)
+    assert refusal.result_type == "failed"
+    assert "rate_limit" not in refusal.message
+    assert summary.result_type == "failed"
+
+
+@pytest.mark.asyncio
+async def test_revalidated_history_evidence_enters_context_and_is_citable() -> None:
+    kb_id = make_answers_request().knowledge_base_ids[0]
+    history_candidate = make_candidate(knowledge_base_id=kb_id)
+    history_evidence = [
+        Evidence(
+            evidence_id="",
+            chunk_id=history_candidate.chunk_id,
+            document_id=history_candidate.document_id,
+            knowledge_base_id=kb_id,
+            document_version=history_candidate.document_version,
+            title="历史文档",
+            section_path=(),
+            page_number=None,
+            content="历史证据内容：上次回答引用的条款。",
+            score=1.0,
+            source="history",
+        )
+    ]
+    provider = FakeChatProvider(["结合历史证据的回答 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk(knowledge_base_id=kb_id)],
+        provider=provider,
+        history_evidence=history_evidence,
+    )
+    request = make_answers_request(
+        knowledge_base_ids=[str(kb_id)],
+        history=[
+            {
+                "role": "assistant",
+                "content": "之前的回答",
+                "evidence": [
+                    {
+                        "evidence_id": "E1",
+                        "document_id": str(history_candidate.document_id),
+                        "chunk_id": str(history_candidate.chunk_id),
+                        "document_version": history_candidate.document_version,
+                    }
+                ],
+            }
+        ],
+    )
+    summary, collector, _ = await run(service, request)
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    completed = CompletedData.model_validate(data)
+    assert completed.result_type == "answered"
+    assert summary.context_evidence_count >= 2
+    user_prompt = provider.messages[-1]["content"]
+    assert "历史证据内容" in user_prompt
+    assert completed.citations[0].evidence_id == "E1"
+    assert completed.citations[0].document_version == history_candidate.document_version
+
+
+def test_unsupported_prompt_version_cannot_be_configured() -> None:
+    with pytest.raises(ValueError, match="PROMPT_VERSION"):
+        pipeline_settings(prompt_version="v99")
+
+
+def test_unsupported_provider_cannot_be_configured() -> None:
+    with pytest.raises(ValueError, match="LLM_PROVIDER"):
+        pipeline_settings(llm_provider="unknown-provider")
+
+
+def test_error_data_schema_is_available_for_error_events() -> None:
+    error = ErrorData(code="internal_error", message="safe", trace_id="t")
+    assert error.model_dump() == {
+        "code": "internal_error",
+        "message": "safe",
+        "trace_id": "t",
+    }

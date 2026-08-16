@@ -1,5 +1,12 @@
 """KnowledgeOS API bounded contexts and the persistent models they expose."""
 
+from modules.conversation.models import (
+    Conversation,
+    Message,
+    MessageCitation,
+    MessageFeedback,
+    RagRun,
+)
 from modules.document.chunk_models import DocumentChunk
 from modules.document.models import Document
 from modules.identity.models import Department, Role, User, UserRole
@@ -18,4 +25,9 @@ ALL_MODELS = (
     Document,
     DocumentChunk,
     IngestionJob,
+    Conversation,
+    Message,
+    RagRun,
+    MessageCitation,
+    MessageFeedback,
 )

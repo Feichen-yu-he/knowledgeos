@@ -99,6 +99,7 @@ class ChunkRecord(Base):
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     title: Mapped[str | None] = mapped_column(String(512))
     section_path: Mapped[list[str] | None] = mapped_column(JSONB)
     page_number: Mapped[int | None] = mapped_column(Integer)

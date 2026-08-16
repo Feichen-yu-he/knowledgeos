@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     rag_service_base_url: str = "http://localhost:8100"
     rag_internal_service_token: SecretStr | None = None
     rag_service_timeout_seconds: float = Field(default=30, gt=0, le=120)
+    rag_stream_timeout_seconds: float = Field(default=300, gt=0, le=600)
+    # Fixed server-side retrieval configuration version sent to the internal
+    # answers:stream endpoint; the RAG service rejects unknown versions.
+    rag_retrieval_config_version: str = Field(default="v1", min_length=1, max_length=64)
+    # Maximum number of already-persisted messages included as short-term history.
+    rag_history_limit: int = Field(default=6, ge=1, le=8)
     retrieval_default_top_k: int = Field(default=8, ge=1, le=20)
     retrieval_max_top_k: int = Field(default=20, ge=1, le=100)
     retrieval_query_max_length: int = Field(default=2000, ge=1, le=20_000)

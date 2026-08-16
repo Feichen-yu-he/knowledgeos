@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
+    Computed,
     DateTime,
     ForeignKeyConstraint,
     Index,
@@ -16,7 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -31,6 +32,9 @@ class DocumentChunk(Base):
         UniqueConstraint(
             "tenant_id", "document_id", "ordinal", name="uq_document_chunks_tenant_document_ordinal"
         ),
+        # Required before message_citations can reference chunks with a
+        # same-tenant composite foreign key on (tenant_id, id).
+        UniqueConstraint("tenant_id", "id", name="uq_document_chunks_tenant_id"),
         ForeignKeyConstraint(
             ["tenant_id", "document_id"],
             ["documents.tenant_id", "documents.id"],
@@ -56,6 +60,7 @@ class DocumentChunk(Base):
         ),
         Index("ix_document_chunks_tenant_document", "tenant_id", "document_id"),
         Index("ix_document_chunks_document_ordinal", "document_id", "ordinal"),
+        Index("ix_document_chunks_search_vector", "search_vector", postgresql_using="gin"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -64,6 +69,16 @@ class DocumentChunk(Base):
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Keyword-search columns (second stage): the worker persists the normalized
+    # jieba-tokenized search_text; PostgreSQL derives the search_vector from it
+    # with the 'simple' config so the vector can never drift from the text.
+    # Nullable because existing rows are only backfilled once the worker runs.
+    search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    search_vector: Mapped[str | None] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('simple'::regconfig, search_text)", persisted=True),
+        nullable=True,
+    )
     title: Mapped[str | None] = mapped_column(String(512), nullable=True)
     section_path: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)

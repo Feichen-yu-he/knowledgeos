@@ -126,6 +126,7 @@ class IngestionService:
                     ordinal=chunk.ordinal,
                     content=chunk.content,
                     content_hash=chunk.content_hash,
+                    search_text=chunk.search_text,
                     title=chunk.title,
                     section_path=chunk.section_path or None,
                     page_number=chunk.page_number,

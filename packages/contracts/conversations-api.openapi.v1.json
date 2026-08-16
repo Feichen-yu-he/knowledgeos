@@ -1,0 +1,524 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "KnowledgeOS Conversation Q&A API",
+    "description": "Second-stage public conversation, message streaming, citation, and feedback API. The API is the only browser entry point: it authenticates the user, resolves the authorized knowledge-base scope, proxies the internal RAG answer stream, re-verifies every citation against current PostgreSQL facts, and persists conversation/message/citation/feedback records.\n\nPublic requests must never carry: model names, model temperature, internal reranker parameters, raw authorization actor objects, internal tokens, or any filter field that could widen permissions. A request knowledge_base_ids list can only narrow the server-side authorized scope.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8000",
+      "description": "Local compose API"
+    }
+  ],
+  "paths": {
+    "/api/v1/conversations": {
+      "post": {
+        "summary": "Create a conversation",
+        "description": "Creates a conversation owned by the current user. The server records a snapshot of the initial authorized knowledge-base scope (the intersection of the user's membership and the optional requested scope). The snapshot is frozen at creation time; later messages may only narrow it.",
+        "operationId": "createConversation",
+        "security": [{ "cookieAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Optional user-provided title; the server may derive one from the first question when omitted."
+                  },
+                  "knowledge_base_ids": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "format": "uuid" },
+                    "description": "Optional requested scope. Intersected with the server-side authorization; unknown or unauthorized ids are dropped, never reported back to the client."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Conversation created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Conversation" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      },
+      "get": {
+        "summary": "List the current user's conversations",
+        "description": "Returns the current user's own conversations only, newest activity first.",
+        "operationId": "listConversations",
+        "security": [{ "cookieAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Conversation summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["items"],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/ConversationSummary" }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/api/v1/conversations/{conversation_id}": {
+      "parameters": [
+        {
+          "name": "conversation_id",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "get": {
+        "summary": "Get one conversation with messages and re-authorized citations",
+        "description": "Returns the conversation, its messages, and their citations after re-checking the user's current authorization, tenant, and the documents' current ready + is_current status. Historical citations are audit snapshots: a citation whose source document was later deleted or superseded is still returned for display, but only with its stored snapshot and display metadata, and only to the owning user.",
+        "operationId": "getConversation",
+        "security": [{ "cookieAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Conversation detail",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ConversationDetail" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "Conversation not found. Returned for other users' conversations, other tenants, or unknown ids, so existence is never leaked.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/messages:stream": {
+      "parameters": [
+        {
+          "name": "conversation_id",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "post": {
+        "summary": "Ask a question and stream the answer",
+        "description": "Creates a user message plus a pending assistant message, executes one RAG run through the internal answers:stream endpoint, and relays the verified answer stream to the browser as Server-Sent Events. A request knowledge_base_ids list can only narrow the conversation's authorized scope; an empty scope is answered with a refusal event and never calls the model.\n\nDuplicate-submission protection: while this conversation has an in-flight message the server rejects a new request with 409, so one query can never produce two RAG runs.\n\nThe final answer is semantically re-verified before `completed` is emitted; a failed verification is emitted as `refusal` or a needs_review state instead of a successful answer.\n\nConsume with fetch + ReadableStream; the native EventSource cannot be used for POST. On client disconnect the API must cancel the upstream RAG stream and abort the LLM generation.",
+        "operationId": "streamMessage",
+        "security": [{ "cookieAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["query"],
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "The user question. Blank after trimming is rejected."
+                  },
+                  "knowledge_base_ids": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "format": "uuid" },
+                    "description": "Optional narrowed scope for this question only. Must be a subset of the conversation's authorized scope; unauthorized ids are silently dropped. This field can never widen permissions."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Server-Sent Events answer stream (text/event-stream). One SSE event per line group: an `event:` name and a `data:` JSON payload per the SseEvent schema.",
+            "content": {
+              "text/event-stream": {
+                "schema": { "$ref": "#/components/schemas/SseEvent" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid scope: the requested scope is not a subset of the conversation scope.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "Conversation not found (see GET /conversations/{conversation_id}).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+              }
+            }
+          },
+          "409": {
+            "description": "Another message for this conversation is still in flight.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation failed.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/messages/{message_id}/feedback": {
+      "parameters": [
+        {
+          "name": "message_id",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "format": "uuid" }
+        }
+      ],
+      "post": {
+        "summary": "Submit or overwrite the current user's feedback",
+        "description": "Upserts the current user's feedback on one assistant message. One current feedback row per user per message; repeated calls overwrite it. Feedback on user messages is rejected.",
+        "operationId": "submitFeedback",
+        "security": [{ "cookieAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["rating"],
+                "properties": {
+                  "rating": {
+                    "type": "string",
+                    "enum": ["helpful", "not_helpful"]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "description": "Optional free-text reason."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current feedback after upsert",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Feedback" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "Message not found or not visible to the current user.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed (for example, feedback on a user message).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorBody" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "knowledgeos_access_token"
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Authentication required or the session expired.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorBody" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "trace_id": { "type": "string" }
+        },
+        "description": "Safe, user-readable error. Never contains internal tokens, prompts, or upstream responses."
+      },
+      "Conversation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "status", "knowledge_base_scope", "created_at", "updated_at"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "title": { "type": ["string", "null"] },
+          "status": {
+            "type": "string",
+            "enum": ["active", "archived"]
+          },
+          "knowledge_base_scope": {
+            "type": "array",
+            "items": { "type": "string", "format": "uuid" },
+            "description": "Frozen authorized knowledge-base scope snapshot, computed by the server at creation time."
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ConversationSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "status", "created_at", "updated_at"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "title": { "type": ["string", "null"] },
+          "status": {
+            "type": "string",
+            "enum": ["active", "archived"]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ConversationDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Conversation" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["messages"],
+            "properties": {
+              "messages": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/MessageDetail" }
+              }
+            }
+          }
+        ]
+      },
+      "MessageDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "ordinal", "role", "content", "status", "created_at"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "ordinal": { "type": "integer", "minimum": 0 },
+          "role": {
+            "type": "string",
+            "enum": ["user", "assistant"]
+          },
+          "content": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "streaming", "completed", "failed", "cancelled"]
+          },
+          "result_type": {
+            "type": ["string", "null"],
+            "enum": ["answered", "refused_no_scope", "refused_no_evidence", "needs_clarification", "degraded", "failed", null]
+          },
+          "trace_id": { "type": "string" },
+          "llm_model": { "type": ["string", "null"] },
+          "citations": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Citation" }
+          },
+          "my_feedback": { "$ref": "#/components/schemas/Feedback" },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Citation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence_id", "document_version", "chunk_snapshot", "ordinal"],
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Stable per-message evidence id (E1, E2, ...) assigned by the RAG run. Internal document/chunk object ids are intentionally not exposed."
+          },
+          "original_filename": { "type": ["string", "null"] },
+          "document_version": { "type": "integer", "minimum": 1 },
+          "section_path": {
+            "type": ["array", "null"],
+            "items": { "type": "string" }
+          },
+          "page_number": { "type": ["integer", "null"], "minimum": 1 },
+          "title": { "type": ["string", "null"] },
+          "chunk_snapshot": {
+            "type": "string",
+            "description": "Chunk text frozen at answer time, so history stays readable after document updates or deletion."
+          },
+          "ordinal": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "Feedback": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["id", "message_id", "rating", "created_at", "updated_at"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "message_id": { "type": "string", "format": "uuid" },
+          "rating": {
+            "type": "string",
+            "enum": ["helpful", "not_helpful"]
+          },
+          "reason": { "type": ["string", "null"] },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "description": "Null when the current user has not submitted feedback for the message."
+      },
+      "SseEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["event", "data"],
+        "description": "One Server-Sent Event, serialized as `event: <event>\\ndata: <data-json>\\n\\n`. Every stream ends with exactly one terminal event: completed, refusal, or error.",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": ["status", "delta", "completed", "refusal", "error"]
+          },
+          "data": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/StatusEvent" },
+              { "$ref": "#/components/schemas/DeltaEvent" },
+              { "$ref": "#/components/schemas/CompletedEvent" },
+              { "$ref": "#/components/schemas/RefusalEvent" },
+              { "$ref": "#/components/schemas/ErrorEvent" }
+            ]
+          }
+        }
+      },
+      "StatusEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stage"],
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": ["retrieving", "reranking", "generating", "validating", "degraded"],
+            "description": "Non-sensitive progress stage. `degraded` means a channel fell back but safety thresholds still apply."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Optional user-safe degradation note (for example, ranking service degraded)."
+          }
+        }
+      },
+      "DeltaEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Answer text increment whose citation markers were already validated inline during generation."
+          }
+        }
+      },
+      "CompletedEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["message_id", "answer", "citations", "result_type", "trace_id"],
+        "properties": {
+          "message_id": { "type": "string", "format": "uuid" },
+          "answer": { "type": "string" },
+          "citations": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Citation" }
+          },
+          "result_type": {
+            "type": "string",
+            "enum": ["answered", "degraded"],
+            "description": "Only `answered` or `degraded` reach the completed event; refused outcomes use the refusal event."
+          },
+          "trace_id": { "type": "string" }
+        }
+      },
+      "RefusalEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["message_id", "result_type", "message", "trace_id"],
+        "properties": {
+          "message_id": { "type": "string", "format": "uuid" },
+          "result_type": {
+            "type": "string",
+            "enum": ["refused_no_scope", "refused_no_evidence", "needs_clarification", "failed"]
+          },
+          "message": {
+            "type": "string",
+            "description": "User-safe explanation, for example: no sufficient valid material in the authorized knowledge bases."
+          },
+          "trace_id": { "type": "string" }
+        }
+      },
+      "ErrorEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message", "trace_id"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "trace_id": { "type": "string" }
+        },
+        "description": "Safe user-readable error; never exposes internal tokens, prompts, or upstream responses."
+      }
+    }
+  }
+}

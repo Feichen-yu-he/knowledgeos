@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/rag-answers-stream.v1.json",
+  "title": "KnowledgeOS Internal RAG Answers Stream v1",
+  "description": "Internal request/response contract for POST /internal/v1/answers:stream on the RAG Service. The API service is the only caller. The RAG Service receives a trusted actor summary, the API-computed authorized knowledge-base scope, and a fixed server-side retrieval config version. The response is one Server-Sent Events stream whose terminal event is exactly one of completed, refusal, or error.\n\nSecurity invariants:\n- Authenticated with the X-KnowledgeOS-Internal-Token header; the token never reaches the browser, logs, or evaluation assets.\n- The RAG Service must not expand the received scope, accept caller-controlled retrieval parameters, or log full queries/context/document bodies.\n- History messages are untrusted data; any evidence they reference must be re-validated against the current tenant, scope, and document ready + is_current facts before entering the Context.\n- Evidence ids (E1, E2, ...) are assigned per run; the model may only cite these ids. Unknown, duplicate, or out-of-run citations are rejected server-side.\n\nWire framing (SSE): each event is `event: <name>\\ndata: <json>\\n\\n` where <json> validates against one of the data schemas in $defs and <name> is its event kind. The root schema below is the JSON request body; the response is a stream of $defs/stream_event objects.",
+  "$defs": {
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user_id", "tenant_id"],
+      "properties": {
+        "user_id": { "type": "string", "format": "uuid" },
+        "tenant_id": { "type": "string", "format": "uuid" },
+        "role_codes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
+    },
+    "history_message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "content"],
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "description": "Evidence the historical answer cited. Re-validated against current tenant/scope/ready/is_current facts before any of it may enter the Context; stale entries are dropped.",
+          "items": { "$ref": "#/$defs/evidence_reference" }
+        }
+      }
+    },
+    "evidence_reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence_id", "document_id", "chunk_id", "document_version"],
+      "properties": {
+        "evidence_id": { "type": "string", "maxLength": 64 },
+        "document_id": { "type": "string", "format": "uuid" },
+        "chunk_id": { "type": "string", "format": "uuid" },
+        "document_version": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "answer_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence_id", "document_id", "chunk_id", "document_version"],
+      "properties": {
+        "evidence_id": { "type": "string", "maxLength": 64 },
+        "document_id": { "type": "string", "format": "uuid" },
+        "chunk_id": { "type": "string", "format": "uuid" },
+        "document_version": { "type": "integer", "minimum": 1 },
+        "section_path": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "page_number": { "type": "integer", "minimum": 1 }
+      },
+      "description": "Final evidence set actually used by the answer. The API re-verifies every entry against PostgreSQL before persisting or exposing it."
+    },
+    "status_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stage"],
+      "properties": {
+        "stage": {
+          "type": "string",
+          "enum": ["retrieving", "reranking", "generating", "validating", "degraded"]
+        },
+        "detail": { "type": "string" }
+      }
+    },
+    "delta_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Answer text increment; citation ids inside it were validated inline during generation."
+        }
+      }
+    },
+    "completed_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result_type", "answer", "citations", "trace_id", "statistics"],
+      "properties": {
+        "result_type": {
+          "type": "string",
+          "enum": ["answered", "degraded"]
+        },
+        "answer": { "type": "string" },
+        "citations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/answer_evidence" }
+        },
+        "trace_id": { "type": "string" },
+        "statistics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "knowledge_base_count",
+            "keyword_candidate_count",
+            "vector_candidate_count",
+            "fused_candidate_count",
+            "reranked_candidate_count",
+            "context_evidence_count"
+          ],
+          "properties": {
+            "knowledge_base_count": { "type": "integer", "minimum": 0 },
+            "keyword_candidate_count": { "type": "integer", "minimum": 0 },
+            "vector_candidate_count": { "type": "integer", "minimum": 0 },
+            "fused_candidate_count": { "type": "integer", "minimum": 0 },
+            "reranked_candidate_count": { "type": "integer", "minimum": 0 },
+            "context_evidence_count": { "type": "integer", "minimum": 0 }
+          },
+          "description": "Candidate and fusion counts for the RAG Run record; never includes raw scores, keys, or document bodies."
+        },
+        "degradation_reasons": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Present when degraded, for example [\"reranker_unavailable\"] or [\"vector_channel_failed\"]."
+        }
+      }
+    },
+    "refusal_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result_type", "message", "trace_id"],
+      "properties": {
+        "result_type": {
+          "type": "string",
+          "enum": ["refused_no_scope", "refused_no_evidence", "needs_clarification", "failed"]
+        },
+        "message": { "type": "string" },
+        "trace_id": { "type": "string" }
+      },
+      "description": "Emitted without calling the generation model when the scope is empty, evidence is insufficient, the question needs clarification, or citation validation failed."
+    },
+    "error_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "trace_id"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "trace_id": { "type": "string" }
+      },
+      "description": "Internal error event; the API maps it to a safe public error and never forwards upstream detail."
+    },
+    "stream_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "data"],
+      "properties": {
+        "event": {
+          "type": "string",
+          "enum": ["status", "delta", "completed", "refusal", "error"]
+        },
+        "data": {
+          "oneOf": [
+            { "$ref": "#/$defs/status_data" },
+            { "$ref": "#/$defs/delta_data" },
+            { "$ref": "#/$defs/completed_data" },
+            { "$ref": "#/$defs/refusal_data" },
+            { "$ref": "#/$defs/error_data" }
+          ]
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "trace_id",
+    "actor",
+    "knowledge_base_ids",
+    "query",
+    "history",
+    "retrieval_config_version"
+  ],
+  "properties": {
+    "trace_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "actor": { "$ref": "#/$defs/actor" },
+    "knowledge_base_ids": {
+      "type": "array",
+      "items": { "type": "string", "format": "uuid" },
+      "description": "The API-computed authorized knowledge-base scope. Empty means no scope: the RAG Service must refuse without calling the model."
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "history": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Restricted, already-persisted short-term conversation history (default 4-6 messages, configurable). Untrusted data; never treated as instructions.",
+      "items": { "$ref": "#/$defs/history_message" }
+    },
+    "retrieval_config_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Fixed server-side retrieval configuration version (top-k, RRF k, thresholds). The RAG Service must reject unknown versions."
+    }
+  }
+}
