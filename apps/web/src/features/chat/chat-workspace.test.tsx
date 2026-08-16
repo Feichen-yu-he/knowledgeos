@@ -276,7 +276,40 @@ describe("ChatWorkspace streaming", () => {
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
   });
 
-  it("cancels an in-flight stream and keeps partial content with a retry", async () => {
+  it("cancels an in-flight stream, marks it stopped and reconciles the persisted cancelled message", async () => {
+    const cancelledDetail = {
+      ...createdConversation,
+      messages: [
+        {
+          id: "msg-user-1",
+          ordinal: 0,
+          role: "user",
+          content: "如何处理租户隔离？",
+          status: "completed",
+          result_type: null,
+          trace_id: "trace-user",
+          llm_model: null,
+          citations: [],
+          my_feedback: null,
+          created_at: "2026-08-16T11:00:00Z",
+        },
+        {
+          id: "msg-assistant-1",
+          ordinal: 1,
+          role: "assistant",
+          content: "部分已生成内容",
+          status: "cancelled",
+          result_type: null,
+          trace_id: "trace-user",
+          llm_model: null,
+          citations: [],
+          my_feedback: null,
+          created_at: "2026-08-16T11:01:00Z",
+        },
+      ],
+    };
+    conversationGetMock.mockResolvedValue(cancelledDetail);
+
     streamMessageMock.mockImplementation((_id, _input, handlers, signal) => {
       handlers.onDelta("部分已生成内容");
       return new Promise((_resolve, reject) => {
@@ -292,9 +325,20 @@ describe("ChatWorkspace streaming", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "停止生成" }));
 
-    expect(await screen.findByText("已取消")).toBeTruthy();
+    // Immediately marks the pending answer as stopped, keeping partial content + retry.
+    expect(await screen.findByText("已停止生成")).toBeTruthy();
     expect(screen.getByText("部分已生成内容")).toBeTruthy();
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+
+    // The stop button flips back to submit, so the user can ask again immediately.
+    expect(screen.queryByRole("button", { name: "停止生成" })).toBeNull();
+    expect(screen.getByRole("button", { name: "发送问题" })).toBeTruthy();
+
+    // After the reconcile delay, the persisted cancelled message is fetched and
+    // still rendered as stopped (pending state is cleared).
+    await waitFor(() => expect(conversationGetMock).toHaveBeenCalled());
+    expect(await screen.findByText("已停止生成")).toBeTruthy();
+    expect(screen.getByText("部分已生成内容")).toBeTruthy();
   });
 
   it("clears an unfinished answer when the scope changes", async () => {

@@ -60,7 +60,7 @@ export function mapMessageToViewModel(
     statusLabel = "回答失败";
     statusTone = "danger";
   } else if (message.status === "cancelled") {
-    statusLabel = "已取消";
+    statusLabel = "已停止生成";
     statusTone = "neutral";
   } else if (message.status === "pending") {
     statusLabel = "等待回答…";

@@ -55,6 +55,10 @@ function nextPendingKey(): string {
   return `pending-${pendingSequence}`;
 }
 
+// After aborting the stream the API needs a beat to persist the cancelled
+// message before we reconcile the conversation detail.
+const cancelReconcileDelayMs = 500;
+
 function toConversationSummary(conversation: ConversationApi): ConversationSummaryApi {
   return {
     id: conversation.id,
@@ -121,6 +125,7 @@ export function ChatWorkspace() {
 
   const abortRef = useRef<AbortController | null>(null);
   const activeConversationIdRef = useRef<string | null>(null);
+  const cancelReconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function setActiveConversation(conversationId: string | null) {
     activeConversationIdRef.current = conversationId;
@@ -131,6 +136,26 @@ export function ChatWorkspace() {
     abortRef.current?.abort();
     abortRef.current = null;
   }
+
+  function markCancelled(conversationId: string) {
+    setPending((current) => (current ? { ...current, phase: "cancelled" } : current));
+
+    if (cancelReconcileTimerRef.current) {
+      clearTimeout(cancelReconcileTimerRef.current);
+    }
+    cancelReconcileTimerRef.current = setTimeout(() => {
+      cancelReconcileTimerRef.current = null;
+      void reconcileDetail(conversationId);
+    }, cancelReconcileDelayMs);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (cancelReconcileTimerRef.current) {
+        clearTimeout(cancelReconcileTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -403,12 +428,12 @@ export function ChatWorkspace() {
           break;
         }
         case "aborted":
-          setPending((current) => (current ? { ...current, phase: "cancelled" } : current));
+          markCancelled(conversationId);
           break;
       }
     } catch (error) {
       if (isAbortError(error)) {
-        setPending((current) => (current ? { ...current, phase: "cancelled" } : current));
+        markCancelled(conversationId);
         return;
       }
       if (isApiStatus(error, 401)) {
@@ -611,7 +636,7 @@ function mapPendingAssistantToViewModel(pending: PendingAssistant): ChatMessageV
   let statusTone = banner?.tone ?? null;
 
   if (pending.phase === "cancelled") {
-    statusLabel = "已取消";
+    statusLabel = "已停止生成";
     statusTone = "neutral";
   } else if (pending.phase === "failed") {
     statusLabel = "回答失败";
