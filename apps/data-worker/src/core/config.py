@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     embedding_normalize: bool = True
     embedding_max_sequence_length: int = Field(default=8192, ge=1, le=8192)
     qdrant_upsert_batch_size: int = Field(default=64, ge=1, le=1000)
+    # Second-stage reranker prewarm: model-init downloads it into the shared model cache.
+    reranker_model_name: str = "BAAI/bge-reranker-v2-m3"
+    reranker_device: str = "cpu"
 
     @property
     def consumer_name(self) -> str:

@@ -13,6 +13,7 @@ from answering.llm import ChatProvider, build_chat_provider
 from api.schemas import AnswersStreamRequest, HistoryMessage
 from clients.postgres_keyword import KeywordDatabaseClient
 from core.config import Settings
+from core.errors import RetrievalError
 from retrieval.context import ContextBuilder, Evidence
 from retrieval.keyword import KeywordRetrievalService
 from retrieval.reranker import Reranker
@@ -75,9 +76,12 @@ class AnswersService:
         return self._provider
 
     async def warmup(self) -> None:
-        """Warm the reranker; the LLM provider resolves lazily on first generation."""
+        """Warm the reranker; degrade instead of failing startup when it's unavailable."""
         if self.settings.reranker_enabled:
-            await asyncio.to_thread(self.reranker.warmup)
+            try:
+                await asyncio.to_thread(self.reranker.warmup)
+            except RetrievalError as error:
+                logger.warning("reranker_warmup_failed_degraded category=%s", error.category)
 
     async def _revalidate_history(self, request: AnswersStreamRequest) -> list[Evidence]:
         references = _collect_history_references(request.history)[
