@@ -25,7 +25,7 @@ SELECT c.id                  AS chunk_id,
        d.version             AS document_version,
        d.mime_type,
        d.source_type,
-       ts_rank(c.search_vector, plainto_tsquery('simple', $3)) AS rank
+       ts_rank_cd(c.search_vector, to_tsquery('simple', $3)) AS rank
 FROM document_chunks c
 JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
 WHERE c.tenant_id = $1
@@ -33,7 +33,7 @@ WHERE c.tenant_id = $1
   AND d.status = 'ready'       -- 'ready' implies the document is not deleted
   AND d.is_current
   AND c.search_vector IS NOT NULL
-  AND c.search_vector @@ plainto_tsquery('simple', $3)
+  AND c.search_vector @@ to_tsquery('simple', $3)
 ORDER BY rank DESC, c.ordinal ASC
 LIMIT $4
 """

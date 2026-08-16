@@ -77,9 +77,8 @@ async def test_tsquery_tokens_are_forwarded_without_stopwords() -> None:
     )
     assert len(fetcher.queries) == 1
     tsquery = fetcher.queries[0][2]
-    assert "设备" in tsquery.split()
-    assert "告警" in tsquery.split()
-    assert "哪些" not in tsquery.split()
+    assert tsquery == "(设备 | 告警)"
+    assert "哪些" not in tsquery
 
 
 @pytest.mark.asyncio
@@ -97,7 +96,8 @@ def test_keyword_sql_forces_all_security_filters() -> None:
     assert "d.knowledge_base_id = ANY($2::uuid[])" in sql
     assert "d.status = 'ready'" in sql
     assert "d.is_current" in sql
-    assert "plainto_tsquery('simple', $3)" in sql
+    assert "to_tsquery('simple', $3)" in sql
+    assert "ts_rank_cd" in sql
     assert "search_vector @@" in sql
 
 

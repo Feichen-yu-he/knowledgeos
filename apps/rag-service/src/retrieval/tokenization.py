@@ -117,7 +117,16 @@ def normalize_search_text(text: str) -> str:
 
 
 def build_keyword_tsquery_text(query: str, *, max_tokens: int) -> str | None:
-    """Build the AND-joined token string for ``plainto_tsquery('simple', ...)``.
+    """Build a ``to_tsquery('simple', ...)`` expression with anchored-OR semantics.
+
+    Identifier tokens (``[a-z0-9]+``, e.g. model numbers and error codes) are
+    strong anchors and are AND-ed; every other (CJK) token is OR-ed inside one
+    group. A query with only anchors is fully AND-ed; a query with no anchors is
+    fully OR-ed.
+
+    Tokens come from :func:`normalize_search_text`, which keeps only ``[a-z0-9]``
+    and CJK characters — none of which are ``to_tsquery`` operator characters —
+    so no additional escaping is required.
 
     Returns ``None`` when the query carries no discriminative tokens at all, in
     which case the keyword channel must return zero candidates.
@@ -129,7 +138,12 @@ def build_keyword_tsquery_text(query: str, *, max_tokens: int) -> str | None:
         return None
     if len(tokens) > max_tokens:
         tokens = tokens[:max_tokens]
-    return " ".join(tokens)
+    anchors = [token for token in tokens if _IDENTIFIER_PATTERN.fullmatch(token)]
+    others = [token for token in tokens if not _IDENTIFIER_PATTERN.fullmatch(token)]
+    clauses: list[str] = list(anchors)
+    if others:
+        clauses.append("(" + " | ".join(others) + ")")
+    return " & ".join(clauses)
 
 
 def warm_tokenization() -> None:

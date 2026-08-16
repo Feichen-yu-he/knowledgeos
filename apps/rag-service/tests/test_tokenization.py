@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from retrieval.tokenization import build_keyword_tsquery_text, normalize_search_text
 
 
@@ -39,22 +41,44 @@ def test_normalization_is_deterministic() -> None:
     assert normalize_search_text("设备有哪些告警？") == normalize_search_text("设备有哪些告警？")
 
 
+def test_tsquery_without_anchors_is_fully_or_joined() -> None:
+    assert (
+        build_keyword_tsquery_text("设备有哪些告警功能？", max_tokens=32) == "(设备 | 告警 | 功能)"
+    )
+
+
+def test_tsquery_anchors_identifiers_and_ors_the_rest() -> None:
+    assert (
+        build_keyword_tsquery_text("ST330-N 保护测控单元有哪些告警功能？", max_tokens=32)
+        == "st330 & n & (保护 | 测控 | 单元 | 告警 | 功能)"
+    )
+
+
+def test_tsquery_with_only_anchors_is_fully_and_joined() -> None:
+    assert build_keyword_tsquery_text("ST330-N E01 23", max_tokens=32) == "st330 & n & e01 & 23"
+
+
 def test_tsquery_drops_question_stopwords_but_keeps_meaning() -> None:
     tsquery = build_keyword_tsquery_text("设备有哪些告警功能？", max_tokens=32)
     assert tsquery is not None
-    tokens = tsquery.split()
-    assert "设备" in tokens
-    assert "告警" in tokens
-    assert "哪些" not in tokens
-    assert "有" not in tokens
+    assert "哪些" not in tsquery
+    assert "有" not in tsquery
+    assert "设备" in tsquery
+    assert "告警" in tsquery
 
 
 def test_tsquery_keeps_negation_words() -> None:
     tsquery = build_keyword_tsquery_text("哪些设备不支持远程访问？", max_tokens=32)
     assert tsquery is not None
-    tokens = tsquery.split()
-    assert "不" in tokens
-    assert "支持" in tokens
+    assert "不" in tsquery
+    assert "支持" in tsquery
+
+
+def test_tsquery_strips_operator_and_quote_characters() -> None:
+    assert (
+        build_keyword_tsquery_text('保护 "测控" & | ! 单元', max_tokens=32)
+        == "(保护 | 测控 | 单元)"
+    )
 
 
 def test_stopword_only_query_yields_none() -> None:
@@ -62,7 +86,8 @@ def test_stopword_only_query_yields_none() -> None:
 
 
 def test_tsquery_respects_token_cap() -> None:
-    text = " ".join(f"术语{index}" for index in range(50))
-    tsquery = build_keyword_tsquery_text(text, max_tokens=16)
+    words = ["保护", "测控", "单元", "告警", "功能", "电压", "等级", "场景", "温度", "范围"]
+    tsquery = build_keyword_tsquery_text(" ".join(words * 6), max_tokens=16)
     assert tsquery is not None
-    assert len(tsquery.split()) == 16
+    extracted = re.findall(r"[^()&|\s]+", tsquery)
+    assert len(extracted) == 16

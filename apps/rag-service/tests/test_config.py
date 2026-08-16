@@ -20,3 +20,7 @@ def test_reranker_max_length_can_be_tuned() -> None:
 def test_reranker_max_length_bounds_are_enforced(value: int) -> None:
     with pytest.raises(ValidationError):
         Settings(rag_internal_service_token="t", reranker_max_length=value)
+
+
+def test_retrieval_config_version_defaults_to_v2() -> None:
+    assert Settings(rag_internal_service_token="t").retrieval_config_version == "v2"
