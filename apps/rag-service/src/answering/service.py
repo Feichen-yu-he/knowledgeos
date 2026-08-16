@@ -75,8 +75,7 @@ class AnswersService:
         return self._provider
 
     async def warmup(self) -> None:
-        """Validate provider configuration and warm the reranker before serving traffic."""
-        self._get_provider()
+        """Warm the reranker; the LLM provider resolves lazily on first generation."""
         if self.settings.reranker_enabled:
             await asyncio.to_thread(self.reranker.warmup)
 
