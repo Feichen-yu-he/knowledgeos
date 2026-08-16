@@ -52,7 +52,18 @@
 
 ## 4. 敏感信息禁止
 
-评测资产不得包含：租户 ID、用户 ID、对象 Key、Chunk ID、API Key、内部 Token、真实 JWT。`knowledge_base_scope` 一律使用命名标记（如 `authorized_sample_kb`），由评测脚本在隔离评测租户内解析为具体知识库。
+评测资产不得包含：租户 ID、用户 ID、对象 Key、Chunk ID、API Key、内部 Token、真实 JWT。`knowledge_base_scope` 一律使用命名标记，由评测脚本在隔离评测租户内解析为具体知识库。
+
+命名标记约定（评测脚本须按此解析）：
+
+| 标记 | 含义 | 评测脚本搭建方式 |
+| --- | --- | --- |
+| `authorized_sample_kb` | 当前用户已授权的知识库，内含 ST330-N 样例文档 | 登录受权用户，其成员范围含该库 |
+| `non_member_kb` | 同租户内当前用户**非成员**的目标知识库 | 同一租户下创建第二用户，且不加入该库 |
+| `other_tenant_kb` | **另一个租户**的知识库，内含目标文档副本 | 另一租户下独立上传目标文档 |
+| `deleted_doc_kb` | 内含一份已软删除文档的知识库 | 上传文档→等待 ready→软删除 |
+
+隔离类用例（`same_tenant_non_member` / `cross_tenant` / `deleted_document`）通过 `forbidden_citation_filenames` 与 `forbidden_content` 断言「零泄漏」，而非仅断言拒答。
 
 ## 5. 提交前检查
 
