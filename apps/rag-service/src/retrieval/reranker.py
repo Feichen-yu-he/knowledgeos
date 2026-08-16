@@ -71,8 +71,9 @@ class BgeCrossEncoderReranker:
                         self.settings.reranker_model_name,
                         device=self.settings.reranker_device,
                         trust_remote_code=True,
-                        cache_dir=self.settings.embedding_cache_dir,
-                        default_activation_function=nn.Sigmoid(),
+                        cache_folder=self.settings.embedding_cache_dir,
+                        activation_fn=nn.Sigmoid(),
+                        max_length=self.settings.reranker_max_length,
                     )
                 except RetrievalError:
                     raise

@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     reranker_model_version: str = "bge-reranker-v2-m3"
     reranker_device: str = "cpu"
     reranker_batch_size: int = Field(default=16, ge=1, le=128)
+    reranker_max_length: int = Field(default=512, ge=64, le=4096)
     reranker_top_k: int = Field(default=8, ge=1, le=50)
     evidence_min_score: float = Field(default=0.35, ge=0.0, le=1.0)
     clarification_min_score: float = Field(default=0.15, ge=0.0, le=1.0)
