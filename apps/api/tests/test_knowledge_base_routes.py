@@ -1,0 +1,1189 @@
+"""PostgreSQL-backed tests for tenant-scoped knowledge-base management routes."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from unittest.mock import ANY, AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, select
+from sqlalchemy.exc import OperationalError
+
+from clients.ingestion_queue import (
+    INGESTION_EVENT_VERSION,
+    INGESTION_QUEUED_EVENT_TYPE,
+    IngestionQueueError,
+    get_ingestion_queue,
+)
+from clients.object_storage import ObjectStorageError, get_object_storage_client
+from core.config import get_settings
+from core.security import create_access_token
+from main import app
+from modules.document.models import Document, DocumentSourceType, DocumentStatus
+from modules.document.service import upload_document, validate_upload
+from modules.identity.auth_service import AuthContext, CurrentUser
+from modules.identity.models import Role, RoleStatus, User, UserRole, UserStatus
+from modules.ingestion.models import IngestionJob, IngestionJobStatus, IngestionJobType
+from modules.knowledge_base.models import (
+    KnowledgeBase,
+    KnowledgeBaseMember,
+    KnowledgeBaseMemberRole,
+    KnowledgeBaseStatus,
+)
+from modules.tenant.models import Tenant, TenantStatus
+from repositories.session import AsyncSessionLocal, dispose_engine
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeBaseTestData:
+    tenant_id: UUID
+    other_tenant_id: UUID
+    admin_user_id: UUID
+    manager_user_id: UUID
+    member_user_id: UUID
+    additional_user_id: UUID
+    other_tenant_user_id: UUID
+    member_knowledge_base_id: UUID
+    admin_knowledge_base_id: UUID
+    other_tenant_knowledge_base_id: UUID
+    ready_document_id: UUID
+    other_tenant_document_id: UUID
+
+
+@pytest_asyncio.fixture
+async def knowledge_base_test_data(isolated_infrastructure: None) -> KnowledgeBaseTestData:
+    """Insert isolated tenants and identities into the Docker PostgreSQL database."""
+    try:
+        async with AsyncSessionLocal() as probe_session:
+            await probe_session.execute(select(1))
+    except OperationalError as error:
+        pytest.skip(f"PostgreSQL integration database is unavailable: {error}")
+
+    suffix = uuid4().hex
+    tenant = Tenant(
+        id=uuid4(), name="KB API Tenant", slug=f"kb-api-{suffix}", status=TenantStatus.ACTIVE
+    )
+    other_tenant = Tenant(
+        id=uuid4(),
+        name="Other KB API Tenant",
+        slug=f"kb-api-other-{suffix}",
+        status=TenantStatus.ACTIVE,
+    )
+    admin = User(
+        id=uuid4(),
+        tenant_id=tenant.id,
+        email=f"admin-{suffix}@example.test",
+        display_name="KB Admin",
+        status=UserStatus.ACTIVE,
+    )
+    manager = User(
+        id=uuid4(),
+        tenant_id=tenant.id,
+        email=f"manager-{suffix}@example.test",
+        display_name="KB Manager",
+        status=UserStatus.ACTIVE,
+    )
+    member = User(
+        id=uuid4(),
+        tenant_id=tenant.id,
+        email=f"member-{suffix}@example.test",
+        display_name="KB Member",
+        status=UserStatus.ACTIVE,
+    )
+    additional_user = User(
+        id=uuid4(),
+        tenant_id=tenant.id,
+        email=f"additional-{suffix}@example.test",
+        display_name="Additional User",
+        status=UserStatus.ACTIVE,
+    )
+    other_tenant_user = User(
+        id=uuid4(),
+        tenant_id=other_tenant.id,
+        email=f"other-{suffix}@example.test",
+        display_name="Other Tenant User",
+        status=UserStatus.ACTIVE,
+    )
+    ready_document_id = uuid4()
+    other_tenant_document_id = uuid4()
+
+    async with AsyncSessionLocal() as session:
+        try:
+            session.add_all([tenant, other_tenant])
+            await session.flush()
+            session.add_all([admin, manager, member, additional_user, other_tenant_user])
+            await session.flush()
+
+            admin_role = Role(
+                tenant_id=tenant.id,
+                code="admin",
+                display_name="Administrator",
+                status=RoleStatus.ACTIVE,
+            )
+            manager_role = Role(
+                tenant_id=tenant.id,
+                code="knowledge_manager",
+                display_name="Knowledge Manager",
+                status=RoleStatus.ACTIVE,
+            )
+            session.add_all([admin_role, manager_role])
+            await session.flush()
+            session.add_all(
+                [
+                    UserRole(tenant_id=tenant.id, user_id=admin.id, role_id=admin_role.id),
+                    UserRole(tenant_id=tenant.id, user_id=manager.id, role_id=manager_role.id),
+                ]
+            )
+
+            member_knowledge_base = KnowledgeBase(
+                tenant_id=tenant.id,
+                name="Member-visible knowledge base",
+                status=KnowledgeBaseStatus.ACTIVE,
+                created_by_user_id=admin.id,
+            )
+            admin_knowledge_base = KnowledgeBase(
+                tenant_id=tenant.id,
+                name="Admin-only knowledge base",
+                status=KnowledgeBaseStatus.ACTIVE,
+                created_by_user_id=admin.id,
+            )
+            other_tenant_knowledge_base = KnowledgeBase(
+                tenant_id=other_tenant.id,
+                name="Other tenant knowledge base",
+                status=KnowledgeBaseStatus.ACTIVE,
+                created_by_user_id=other_tenant_user.id,
+            )
+            session.add_all(
+                [member_knowledge_base, admin_knowledge_base, other_tenant_knowledge_base]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    KnowledgeBaseMember(
+                        tenant_id=tenant.id,
+                        knowledge_base_id=member_knowledge_base.id,
+                        user_id=admin.id,
+                        member_role=KnowledgeBaseMemberRole.OWNER,
+                    ),
+                    KnowledgeBaseMember(
+                        tenant_id=tenant.id,
+                        knowledge_base_id=member_knowledge_base.id,
+                        user_id=member.id,
+                        member_role=KnowledgeBaseMemberRole.VIEWER,
+                    ),
+                    KnowledgeBaseMember(
+                        tenant_id=tenant.id,
+                        knowledge_base_id=admin_knowledge_base.id,
+                        user_id=admin.id,
+                        member_role=KnowledgeBaseMemberRole.OWNER,
+                    ),
+                    KnowledgeBaseMember(
+                        tenant_id=other_tenant.id,
+                        knowledge_base_id=other_tenant_knowledge_base.id,
+                        user_id=other_tenant_user.id,
+                        member_role=KnowledgeBaseMemberRole.OWNER,
+                    ),
+                ]
+            )
+            session.add_all(
+                [
+                    Document(
+                        id=ready_document_id,
+                        tenant_id=tenant.id,
+                        knowledge_base_id=member_knowledge_base.id,
+                        status=DocumentStatus.READY,
+                        source_type=DocumentSourceType.UPLOAD,
+                        original_filename="visible.txt",
+                        object_key=f"test/{suffix}/visible.txt",
+                        mime_type="text/plain",
+                        file_size_bytes=1,
+                        checksum="a" * 64,
+                        created_by_user_id=admin.id,
+                    ),
+                    Document(
+                        tenant_id=tenant.id,
+                        knowledge_base_id=member_knowledge_base.id,
+                        status=DocumentStatus.DELETED,
+                        source_type=DocumentSourceType.UPLOAD,
+                        original_filename="deleted.txt",
+                        object_key=f"test/{suffix}/deleted.txt",
+                        mime_type="text/plain",
+                        file_size_bytes=1,
+                        checksum="b" * 64,
+                        created_by_user_id=admin.id,
+                        deleted_at=datetime.now(UTC),
+                    ),
+                    Document(
+                        id=other_tenant_document_id,
+                        tenant_id=other_tenant.id,
+                        knowledge_base_id=other_tenant_knowledge_base.id,
+                        status=DocumentStatus.READY,
+                        source_type=DocumentSourceType.UPLOAD,
+                        original_filename="other-tenant.txt",
+                        object_key=f"test/{suffix}/other-tenant.txt",
+                        mime_type="text/plain",
+                        file_size_bytes=1,
+                        checksum="c" * 64,
+                        created_by_user_id=other_tenant_user.id,
+                    ),
+                ]
+            )
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+
+    data = KnowledgeBaseTestData(
+        tenant_id=tenant.id,
+        other_tenant_id=other_tenant.id,
+        admin_user_id=admin.id,
+        manager_user_id=manager.id,
+        member_user_id=member.id,
+        additional_user_id=additional_user.id,
+        other_tenant_user_id=other_tenant_user.id,
+        member_knowledge_base_id=member_knowledge_base.id,
+        admin_knowledge_base_id=admin_knowledge_base.id,
+        other_tenant_knowledge_base_id=other_tenant_knowledge_base.id,
+        ready_document_id=ready_document_id,
+        other_tenant_document_id=other_tenant_document_id,
+    )
+    try:
+        yield data
+    finally:
+        try:
+            async with AsyncSessionLocal() as session:
+                object_keys = list(
+                    (
+                        await session.scalars(
+                            select(Document.object_key).where(
+                                Document.tenant_id.in_([data.tenant_id, data.other_tenant_id])
+                            )
+                        )
+                    ).all()
+                )
+                await session.execute(
+                    delete(IngestionJob).where(
+                        IngestionJob.tenant_id.in_([data.tenant_id, data.other_tenant_id])
+                    )
+                )
+                await session.execute(
+                    delete(Document).where(
+                        Document.tenant_id.in_([data.tenant_id, data.other_tenant_id])
+                    )
+                )
+                await session.execute(
+                    delete(KnowledgeBaseMember).where(
+                        KnowledgeBaseMember.tenant_id.in_([data.tenant_id, data.other_tenant_id])
+                    )
+                )
+                await session.execute(
+                    delete(KnowledgeBase).where(
+                        KnowledgeBase.tenant_id.in_([data.tenant_id, data.other_tenant_id])
+                    )
+                )
+                await session.execute(delete(UserRole).where(UserRole.tenant_id == data.tenant_id))
+                await session.execute(delete(Role).where(Role.tenant_id == data.tenant_id))
+                await session.execute(
+                    delete(User).where(User.tenant_id.in_([data.tenant_id, data.other_tenant_id]))
+                )
+                await session.execute(
+                    delete(Tenant).where(Tenant.id.in_([data.tenant_id, data.other_tenant_id]))
+                )
+                await session.commit()
+            storage = get_object_storage_client()
+            for object_key in object_keys:
+                try:
+                    await storage.delete_object(key=object_key)
+                except ObjectStorageError:
+                    pass
+        finally:
+            await dispose_engine()
+
+
+@pytest_asyncio.fixture
+async def knowledge_base_client() -> AsyncClient:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        yield client
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def clear_ingestion_stream(isolated_infrastructure: None) -> None:
+    """Prevent Stream assertions from observing queue events from other test cases."""
+    queue = get_ingestion_queue()
+    assert queue.stream_name.startswith("knowledgeos:test:")
+    assert queue.stream_name != "knowledgeos:ingestion:v1"
+    try:
+        await queue._redis.delete(queue.stream_name)  # noqa: SLF001
+        yield
+        await queue._redis.delete(queue.stream_name)  # noqa: SLF001
+    finally:
+        await queue.close()
+
+
+def _authenticate(client: AsyncClient, *, user_id: UUID, tenant_id: UUID) -> None:
+    settings = get_settings()
+    client.cookies.set(
+        settings.auth_cookie_name,
+        create_access_token(user_id=user_id, tenant_id=tenant_id, settings=settings),
+    )
+
+
+async def _ingestion_events() -> list[tuple[str, dict[str, str]]]:
+    queue = get_ingestion_queue()
+    try:
+        return await queue._redis.xrange(queue.stream_name)  # noqa: SLF001
+    finally:
+        await queue.close()
+
+
+def _assert_queued_event(
+    event: dict[str, str],
+    *,
+    job_id: str,
+    tenant_id: UUID,
+    document_id: str,
+    job_type: str,
+) -> None:
+    assert set(event) == {
+        "event_version",
+        "event_type",
+        "job_id",
+        "tenant_id",
+        "document_id",
+        "job_type",
+        "occurred_at",
+        "trace_id",
+    }
+    assert event["event_version"] == INGESTION_EVENT_VERSION
+    assert event["event_type"] == INGESTION_QUEUED_EVENT_TYPE
+    assert event["job_id"] == job_id
+    assert event["tenant_id"] == str(tenant_id)
+    assert event["document_id"] == document_id
+    assert event["job_type"] == job_type
+    assert event["occurred_at"].endswith("Z")
+    assert event["trace_id"]
+
+
+@pytest.mark.asyncio
+async def test_knowledge_base_routes_require_authentication(
+    knowledge_base_client: AsyncClient,
+) -> None:
+    response = await knowledge_base_client.get("/api/v1/knowledge-bases")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
+
+
+@pytest.mark.asyncio
+async def test_list_enforces_membership_tenant_boundary_and_document_soft_delete(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.member_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+
+    response = await knowledge_base_client.get("/api/v1/knowledge-bases")
+    visible_members_response = await knowledge_base_client.get(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.member_knowledge_base_id}/members"
+    )
+    hidden_members_response = await knowledge_base_client.get(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.other_tenant_knowledge_base_id}/members"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == [
+        {
+            "id": str(knowledge_base_test_data.member_knowledge_base_id),
+            "name": "Member-visible knowledge base",
+            "description": None,
+            "status": "active",
+            "member_role": "viewer",
+            "document_count": 1,
+            "member_count": 2,
+            "created_at": ANY,
+            "updated_at": ANY,
+        }
+    ]
+    assert visible_members_response.status_code == 200
+    assert {item["user_id"] for item in visible_members_response.json()["items"]} == {
+        str(knowledge_base_test_data.admin_user_id),
+        str(knowledge_base_test_data.member_user_id),
+    }
+    assert hidden_members_response.status_code == 404
+    assert hidden_members_response.json() == {"detail": "Knowledge base not found"}
+
+
+@pytest.mark.asyncio
+async def test_manager_creation_is_atomic_and_duplicate_name_is_rejected(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.manager_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+
+    list_response = await knowledge_base_client.get("/api/v1/knowledge-bases")
+    response = await knowledge_base_client.post(
+        "/api/v1/knowledge-bases",
+        json={"name": "  Team Knowledge  ", "description": "Shared information"},
+    )
+    duplicate_response = await knowledge_base_client.post(
+        "/api/v1/knowledge-bases",
+        json={"name": "Team Knowledge", "description": None},
+    )
+
+    assert response.status_code == 201
+    assert {item["id"] for item in list_response.json()["items"]} == {
+        str(knowledge_base_test_data.member_knowledge_base_id),
+        str(knowledge_base_test_data.admin_knowledge_base_id),
+    }
+    payload = response.json()
+    assert payload["name"] == "Team Knowledge"
+    assert payload["member_role"] == "owner"
+    assert payload["document_count"] == 0
+    assert payload["member_count"] == 1
+    assert duplicate_response.status_code == 409
+
+    async with AsyncSessionLocal() as session:
+        owner_count = await session.scalar(
+            select(KnowledgeBaseMember.id).where(
+                KnowledgeBaseMember.tenant_id == knowledge_base_test_data.tenant_id,
+                KnowledgeBaseMember.knowledge_base_id == UUID(payload["id"]),
+                KnowledgeBaseMember.user_id == knowledge_base_test_data.manager_user_id,
+                KnowledgeBaseMember.member_role == KnowledgeBaseMemberRole.OWNER,
+            )
+        )
+    assert owner_count is not None
+
+
+@pytest.mark.asyncio
+async def test_admin_listing_and_member_management_exceptions(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+
+    list_response = await knowledge_base_client.get("/api/v1/knowledge-bases")
+    add_response = await knowledge_base_client.post(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/members",
+        json={
+            "user_id": str(knowledge_base_test_data.additional_user_id),
+            "member_role": "editor",
+        },
+    )
+    duplicate_response = await knowledge_base_client.post(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/members",
+        json={
+            "user_id": str(knowledge_base_test_data.additional_user_id),
+            "member_role": "editor",
+        },
+    )
+    other_tenant_user_response = await knowledge_base_client.post(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/members",
+        json={
+            "user_id": str(knowledge_base_test_data.other_tenant_user_id),
+            "member_role": "viewer",
+        },
+    )
+
+    assert list_response.status_code == 200
+    assert {item["id"] for item in list_response.json()["items"]} == {
+        str(knowledge_base_test_data.member_knowledge_base_id),
+        str(knowledge_base_test_data.admin_knowledge_base_id),
+    }
+    assert add_response.status_code == 201
+    assert add_response.json()["member_role"] == "editor"
+    assert duplicate_response.status_code == 409
+    assert other_tenant_user_response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_empty_knowledge_base_removes_it_from_the_list(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+
+    response = await knowledge_base_client.delete(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}"
+    )
+    list_response = await knowledge_base_client.get("/api/v1/knowledge-bases")
+
+    assert response.status_code == 204
+    assert {item["id"] for item in list_response.json()["items"]} == {
+        str(knowledge_base_test_data.member_knowledge_base_id)
+    }
+
+
+@pytest.mark.asyncio
+async def test_delete_knowledge_base_with_documents_conflicts(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+
+    response = await knowledge_base_client.delete(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.member_knowledge_base_id}"
+    )
+
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_delete_knowledge_base_authorization_boundaries(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.member_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    viewer_response = await knowledge_base_client.delete(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.member_knowledge_base_id}"
+    )
+    hidden_response = await knowledge_base_client.delete(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}"
+    )
+
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    cross_tenant_response = await knowledge_base_client.delete(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.other_tenant_knowledge_base_id}"
+    )
+
+    assert viewer_response.status_code == 403
+    assert hidden_response.status_code == 404
+    assert cross_tenant_response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_knowledge_base_allows_non_manager_owner(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    async with AsyncSessionLocal() as session:
+        session.add(
+            KnowledgeBaseMember(
+                tenant_id=knowledge_base_test_data.tenant_id,
+                knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
+                user_id=knowledge_base_test_data.additional_user_id,
+                member_role=KnowledgeBaseMemberRole.OWNER,
+            )
+        )
+        await session.commit()
+
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.additional_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    response = await knowledge_base_client.delete(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}"
+    )
+
+    assert response.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_document_listing_hides_soft_deleted_documents(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+
+    response = await knowledge_base_client.get(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.member_knowledge_base_id}/documents"
+    )
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [
+        str(knowledge_base_test_data.ready_document_id)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_document_upload_persists_minio_object_document_and_ingestion_job(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    content = b"KnowledgeOS uploaded markdown content"
+
+    response = await knowledge_base_client.post(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/documents",
+        files={"file": ("handbook.md", content, "text/markdown")},
+    )
+
+    assert response.status_code == 201
+    payload = response.json()
+    assert "checksum" not in payload["document"]
+    assert payload["document"] == {
+        "id": payload["document"]["id"],
+        "knowledge_base_id": str(knowledge_base_test_data.admin_knowledge_base_id),
+        "document_family_id": payload["document"]["document_family_id"],
+        "original_filename": "handbook.md",
+        "mime_type": "text/markdown",
+        "file_size_bytes": len(content),
+        "status": "uploaded",
+        "source_type": "upload",
+        "version": 1,
+        "is_current": True,
+        "created_at": ANY,
+        "updated_at": ANY,
+        "failure_reason": None,
+    }
+    assert payload["ingestion_job"] == {
+        "id": payload["ingestion_job"]["id"],
+        "document_id": payload["document"]["id"],
+        "job_type": "ingest",
+        "status": "queued",
+        "current_stage": "uploaded",
+        "progress": 0,
+        "retry_count": 0,
+        "max_retries": 3,
+        "error_code": None,
+        "error_message": None,
+        "created_at": ANY,
+        "started_at": None,
+        "completed_at": None,
+    }
+    openapi = (await knowledge_base_client.get("/openapi.json")).json()
+    for schema_name in ("IngestionJobResponse", "LatestIngestionJobResponse"):
+        properties = openapi["components"]["schemas"][schema_name]["properties"]
+        assert "current_stage" in properties
+        assert "stage" not in properties
+    latest_job_properties = openapi["components"]["schemas"]["LatestIngestionJobResponse"][
+        "properties"
+    ]
+    assert {"id", "document_id", "job_type", "status", "current_stage"} <= set(
+        latest_job_properties
+    )
+
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, UUID(payload["document"]["id"]))
+        job = await session.get(IngestionJob, UUID(payload["ingestion_job"]["id"]))
+    assert document is not None
+    assert document.checksum == hashlib.sha256(content).hexdigest()
+    assert job is not None
+    assert job.status is IngestionJobStatus.QUEUED
+    assert await get_object_storage_client().object_exists(key=document.object_key)
+    events = await _ingestion_events()
+    assert len(events) == 1
+    _assert_queued_event(
+        events[0][1],
+        job_id=payload["ingestion_job"]["id"],
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=payload["document"]["id"],
+        job_type="ingest",
+    )
+    assert content.decode() not in events[0][1].values()
+    assert "knowledgeos-dev-password" not in events[0][1].values()
+    assert "knowledgeos_access_token" not in events[0][1].values()
+
+
+@pytest.mark.asyncio
+async def test_document_version_upload_preserves_current_source_until_worker_activation(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    initial_response = await knowledge_base_client.post(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/documents",
+        files={"file": ("handbook.md", b"# v1", "text/markdown")},
+    )
+    assert initial_response.status_code == 201
+    initial_id = UUID(initial_response.json()["document"]["id"])
+    async with AsyncSessionLocal() as session:
+        initial = await session.get(Document, initial_id)
+        assert initial is not None
+        initial.status = DocumentStatus.READY
+        await session.commit()
+
+    version_response = await knowledge_base_client.post(
+        f"/api/v1/documents/{initial_id}/versions",
+        files={"file": ("handbook.md", b"# v2", "text/markdown")},
+    )
+    repeated_response = await knowledge_base_client.post(
+        f"/api/v1/documents/{initial_id}/versions",
+        files={"file": ("handbook.md", b"# v3", "text/markdown")},
+    )
+
+    assert version_response.status_code == 201
+    assert repeated_response.status_code == 409
+    replacement_payload = version_response.json()
+    assert replacement_payload["document"]["version"] == 2
+    assert replacement_payload["document"]["is_current"] is False
+    assert (
+        replacement_payload["document"]["document_family_id"]
+        == initial_response.json()["document"]["document_family_id"]
+    )
+    assert replacement_payload["ingestion_job"]["job_type"] == "ingest"
+
+    async with AsyncSessionLocal() as session:
+        original = await session.get(Document, initial_id)
+        replacement = await session.get(Document, UUID(replacement_payload["document"]["id"]))
+    assert (
+        original is not None
+        and original.is_current is True
+        and original.status is DocumentStatus.READY
+    )
+    assert replacement is not None and replacement.is_current is False
+
+    events = await _ingestion_events()
+    version_events = [
+        event
+        for _, event in events
+        if event["job_id"] == replacement_payload["ingestion_job"]["id"]
+    ]
+    assert len(version_events) == 1
+    _assert_queued_event(
+        version_events[0],
+        job_id=replacement_payload["ingestion_job"]["id"],
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=replacement_payload["document"]["id"],
+        job_type="ingest",
+    )
+
+
+@pytest.mark.asyncio
+async def test_document_upload_validation_and_access_boundaries(
+    knowledge_base_client: AsyncClient,
+    knowledge_base_test_data: KnowledgeBaseTestData,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    endpoint = (
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.member_knowledge_base_id}/documents"
+    )
+    unauthenticated_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("notes.txt", b"notes", "text/plain")},
+    )
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.member_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    viewer_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("notes.txt", b"notes", "text/plain")},
+    )
+    hidden_response = await knowledge_base_client.post(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.other_tenant_knowledge_base_id}/documents",
+        files={"file": ("notes.txt", b"notes", "text/plain")},
+    )
+    hidden_list_response = await knowledge_base_client.get(
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.other_tenant_knowledge_base_id}/documents"
+    )
+    unsupported_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("notes.exe", b"notes", "application/octet-stream")},
+    )
+    empty_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("empty.txt", b"", "text/plain")},
+    )
+    monkeypatch.setenv("DOCUMENT_UPLOAD_MAX_BYTES", "4")
+    get_settings.cache_clear()
+    oversized_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("large.txt", b"12345", "text/plain")},
+    )
+    get_settings.cache_clear()
+
+    assert unauthenticated_response.status_code == 401
+    assert viewer_response.status_code == 403
+    assert hidden_response.status_code == 404
+    assert hidden_list_response.status_code == 404
+    assert unsupported_response.status_code == 422
+    assert empty_response.status_code == 422
+    assert oversized_response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_document_delete_is_authorized_soft_idempotent_and_queued(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    ready_document_id = knowledge_base_test_data.ready_document_id
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.member_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    forbidden_response = await knowledge_base_client.delete(
+        f"/api/v1/documents/{ready_document_id}"
+    )
+
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    cross_tenant_response = await knowledge_base_client.delete(
+        f"/api/v1/documents/{knowledge_base_test_data.other_tenant_document_id}"
+    )
+
+    processing_document_id = uuid4()
+    failed_document_id = uuid4()
+    async with AsyncSessionLocal() as session:
+        session.add_all(
+            [
+                Document(
+                    id=processing_document_id,
+                    tenant_id=knowledge_base_test_data.tenant_id,
+                    knowledge_base_id=knowledge_base_test_data.member_knowledge_base_id,
+                    status=DocumentStatus.PROCESSING,
+                    source_type=DocumentSourceType.UPLOAD,
+                    original_filename="processing.txt",
+                    object_key="test/processing.txt",
+                    mime_type="text/plain",
+                    file_size_bytes=1,
+                    checksum="d" * 64,
+                    created_by_user_id=knowledge_base_test_data.admin_user_id,
+                ),
+                Document(
+                    id=failed_document_id,
+                    tenant_id=knowledge_base_test_data.tenant_id,
+                    knowledge_base_id=knowledge_base_test_data.member_knowledge_base_id,
+                    status=DocumentStatus.FAILED,
+                    source_type=DocumentSourceType.UPLOAD,
+                    original_filename="failed.txt",
+                    object_key="test/failed.txt",
+                    mime_type="text/plain",
+                    file_size_bytes=1,
+                    checksum="e" * 64,
+                    created_by_user_id=knowledge_base_test_data.admin_user_id,
+                    failure_reason="parser failed",
+                ),
+            ]
+        )
+        await session.commit()
+
+    processing_response = await knowledge_base_client.delete(
+        f"/api/v1/documents/{processing_document_id}"
+    )
+    first_delete_response = await knowledge_base_client.delete(
+        f"/api/v1/documents/{ready_document_id}"
+    )
+    repeated_delete_response = await knowledge_base_client.delete(
+        f"/api/v1/documents/{ready_document_id}"
+    )
+    failed_delete_response = await knowledge_base_client.delete(
+        f"/api/v1/documents/{failed_document_id}"
+    )
+
+    assert forbidden_response.status_code == 403
+    assert cross_tenant_response.status_code == 404
+    assert processing_response.status_code == 409
+    assert first_delete_response.status_code == 202
+    assert failed_delete_response.status_code == 202
+    payload = first_delete_response.json()
+    assert payload["document"]["id"] == str(ready_document_id)
+    assert payload["document"]["status"] == "deleted"
+    assert payload["ingestion_job"] == {
+        "id": payload["ingestion_job"]["id"],
+        "document_id": str(ready_document_id),
+        "job_type": "delete",
+        "status": "queued",
+        "current_stage": "queued",
+        "progress": 0,
+        "retry_count": 0,
+        "max_retries": 3,
+        "error_code": None,
+        "error_message": None,
+        "created_at": ANY,
+        "started_at": None,
+        "completed_at": None,
+    }
+    assert repeated_delete_response.status_code == 202
+    repeated_payload = repeated_delete_response.json()
+    assert repeated_payload["document"]["status"] == "deleted"
+    assert repeated_payload["ingestion_job"]["id"] == payload["ingestion_job"]["id"]
+    assert repeated_payload["ingestion_job"]["job_type"] == "delete"
+    assert repeated_payload["ingestion_job"]["current_stage"] == "queued"
+
+    async with AsyncSessionLocal() as session:
+        ready_document = await session.get(Document, ready_document_id)
+        processing_document = await session.get(Document, processing_document_id)
+        delete_jobs = list(
+            (
+                await session.scalars(
+                    select(IngestionJob).where(
+                        IngestionJob.document_id == ready_document_id,
+                        IngestionJob.job_type == IngestionJobType.DELETE,
+                    )
+                )
+            ).all()
+        )
+    assert ready_document is not None
+    assert ready_document.status is DocumentStatus.DELETED
+    assert ready_document.deleted_at is not None
+    assert processing_document is not None
+    assert processing_document.status is DocumentStatus.PROCESSING
+    assert len(delete_jobs) == 1
+
+    events = await _ingestion_events()
+    delete_events = [
+        event for _, event in events if event["job_id"] == payload["ingestion_job"]["id"]
+    ]
+    assert len(delete_events) == 1
+    _assert_queued_event(
+        delete_events[0],
+        job_id=payload["ingestion_job"]["id"],
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=str(ready_document_id),
+        job_type="delete",
+    )
+
+
+@pytest.mark.asyncio
+async def test_supported_document_types_document_listing_and_failed_retry(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    endpoint = (
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.member_knowledge_base_id}/documents"
+    )
+    uploads = [
+        ("file.pdf", b"%PDF-1.7", "application/pdf"),
+        (
+            "file.docx",
+            b"PK\x03\x04",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ("file.md", b"# Markdown", "text/markdown"),
+        ("file.txt", b"Plain text", "text/plain"),
+    ]
+    uploaded_document_ids: list[str] = []
+    for filename, content, mime_type in uploads:
+        response = await knowledge_base_client.post(
+            endpoint, files={"file": (filename, content, mime_type)}
+        )
+        assert response.status_code == 201
+        uploaded_document_ids.append(response.json()["document"]["id"])
+
+    list_response = await knowledge_base_client.get(endpoint)
+    assert list_response.status_code == 200
+    listed_documents = list_response.json()["items"]
+    assert {item["id"] for item in listed_documents} >= set(uploaded_document_ids)
+    uploaded_documents = [item for item in listed_documents if item["id"] in uploaded_document_ids]
+    assert all(item["latest_ingestion_job"]["status"] == "queued" for item in uploaded_documents)
+    assert all(
+        item["latest_ingestion_job"]
+        == {
+            "id": item["latest_ingestion_job"]["id"],
+            "document_id": item["id"],
+            "job_type": "ingest",
+            "status": "queued",
+            "current_stage": "uploaded",
+            "progress": 0,
+            "retry_count": 0,
+            "max_retries": 3,
+            "error_code": None,
+            "error_message": None,
+            "created_at": ANY,
+            "started_at": None,
+            "completed_at": None,
+        }
+        for item in uploaded_documents
+    )
+
+    document_id = UUID(uploaded_document_ids[0])
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, document_id)
+        latest_job = await session.scalar(
+            select(IngestionJob)
+            .where(IngestionJob.document_id == document_id)
+            .order_by(IngestionJob.created_at.desc(), IngestionJob.id.desc())
+            .limit(1)
+        )
+        assert document is not None
+        assert latest_job is not None
+        document.status = DocumentStatus.FAILED
+        document.failure_reason = "parser failed"
+        latest_job.status = IngestionJobStatus.FAILED
+        latest_job.error_code = "parse_failed"
+        latest_job.error_message = "Parser failed"
+        await session.commit()
+
+    retry_response = await knowledge_base_client.post(
+        f"/api/v1/documents/{document_id}/ingestion-jobs/retry"
+    )
+    assert retry_response.status_code == 201
+    assert retry_response.json()["job_type"] == "reprocess"
+    assert retry_response.json()["status"] == "queued"
+    assert retry_response.json()["current_stage"] == "uploaded"
+    assert "stage" not in retry_response.json()
+    events = await _ingestion_events()
+    retry_event = next(
+        event for _, event in events if event["job_id"] == retry_response.json()["id"]
+    )
+    _assert_queued_event(
+        retry_event,
+        job_id=retry_response.json()["id"],
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=str(document_id),
+        job_type="reprocess",
+    )
+
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.member_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    forbidden_retry_response = await knowledge_base_client.post(
+        f"/api/v1/documents/{document_id}/ingestion-jobs/retry"
+    )
+    assert forbidden_retry_response.status_code == 403
+
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, document_id)
+        jobs = list(
+            (
+                await session.scalars(
+                    select(IngestionJob)
+                    .where(IngestionJob.document_id == document_id)
+                    .order_by(IngestionJob.created_at, IngestionJob.id)
+                )
+            ).all()
+        )
+    assert document is not None
+    assert document.status is DocumentStatus.UPLOADED
+    assert len(jobs) == 2
+    assert jobs[0].status is IngestionJobStatus.FAILED
+    assert jobs[1].job_type is IngestionJobType.REPROCESS
+
+
+@pytest.mark.asyncio
+async def test_database_failure_compensates_uploaded_object(
+    knowledge_base_test_data: KnowledgeBaseTestData,
+) -> None:
+    settings = get_settings()
+    upload = await validate_upload(
+        filename="cleanup.txt",
+        content_type="text/plain",
+        content=b"cleanup target",
+        settings=settings,
+    )
+    async with AsyncSessionLocal() as session:
+        user = await session.get(User, knowledge_base_test_data.admin_user_id)
+        tenant = await session.get(Tenant, knowledge_base_test_data.tenant_id)
+        assert user is not None
+        assert tenant is not None
+        current_user = CurrentUser(
+            user=user,
+            tenant=tenant,
+            auth=AuthContext(
+                user_id=user.id,
+                tenant_id=tenant.id,
+                user_status=user.status,
+                role_codes=("admin",),
+                trace_id="database-cleanup-test",
+            ),
+        )
+        storage = get_object_storage_client()
+        cleanup_key: str | None = None
+        original_flush = session.flush
+
+        async def failing_flush(*args: object, **kwargs: object) -> None:
+            nonlocal cleanup_key
+            if session.new:
+                document = next(entity for entity in session.new if isinstance(entity, Document))
+                cleanup_key = document.object_key
+                raise RuntimeError("forced database failure")
+            await original_flush(*args, **kwargs)
+
+        session.flush = failing_flush  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="forced database failure"):
+            await upload_document(
+                session,
+                current_user=current_user,
+                knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
+                upload=upload,
+                object_storage=storage,
+            )
+
+    assert cleanup_key is not None
+    assert not await get_object_storage_client().object_exists(key=cleanup_key)
+
+
+@pytest.mark.asyncio
+async def test_redis_publish_failure_keeps_uploaded_document_and_queued_job(
+    knowledge_base_test_data: KnowledgeBaseTestData,
+) -> None:
+    upload = await validate_upload(
+        filename="queue-failure.txt",
+        content_type="text/plain",
+        content=b"the database facts must survive redis failure",
+        settings=get_settings(),
+    )
+    failing_queue = AsyncMock()
+    failing_queue.publish_queued_job.side_effect = IngestionQueueError("Redis unavailable")
+
+    async with AsyncSessionLocal() as session:
+        user = await session.get(User, knowledge_base_test_data.admin_user_id)
+        tenant = await session.get(Tenant, knowledge_base_test_data.tenant_id)
+        assert user is not None
+        assert tenant is not None
+        current_user = CurrentUser(
+            user=user,
+            tenant=tenant,
+            auth=AuthContext(
+                user_id=user.id,
+                tenant_id=tenant.id,
+                user_status=user.status,
+                role_codes=("admin",),
+                trace_id="queue-failure-test",
+            ),
+        )
+        response = await upload_document(
+            session,
+            current_user=current_user,
+            knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
+            upload=upload,
+            object_storage=get_object_storage_client(),
+            ingestion_queue=failing_queue,
+        )
+
+    assert response.document.status is DocumentStatus.UPLOADED
+    assert response.ingestion_job.status is IngestionJobStatus.QUEUED
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, response.document.id)
+        job = await session.get(IngestionJob, response.ingestion_job.id)
+    assert document is not None
+    assert job is not None
+    assert job.status is IngestionJobStatus.QUEUED
+    failing_queue.publish_queued_job.assert_awaited_once()

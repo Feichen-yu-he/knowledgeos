@@ -1,0 +1,13 @@
+"""Versioned API router composition."""
+
+from fastapi import APIRouter
+
+from api.routes import auth, documents, health, knowledge_bases, retrievals
+
+api_router = APIRouter()
+api_router.include_router(auth.router, tags=["auth"])
+api_router.include_router(knowledge_bases.router, tags=["knowledge-bases"])
+api_router.include_router(documents.knowledge_base_router, tags=["documents"])
+api_router.include_router(documents.document_router, tags=["documents"])
+api_router.include_router(retrievals.router, tags=["retrievals"])
+api_router.include_router(health.router, tags=["system"])

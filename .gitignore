@@ -1,0 +1,26 @@
+# 环境与密钥：真实密钥永不提交，只提交 .env.example 模板
+infra/compose/.env
+infra/compose/.env.test
+**/.env
+**/.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/
+*.log

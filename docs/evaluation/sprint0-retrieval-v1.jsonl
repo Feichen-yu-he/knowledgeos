@@ -1,0 +1,20 @@
+{"id":"R01","category":"authorized_positive","query":"ST330-N 保护测控单元适用于哪些应用场景？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R02","category":"authorized_positive","query":"ST330-N 的主要保护功能有哪些？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R03","category":"authorized_positive","query":"如何查看装置的运行状态？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R04","category":"authorized_positive","query":"ST330-N 的通信接口和通信规约是什么？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R05","category":"authorized_positive","query":"装置安装时有哪些环境和接线要求？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R06","category":"authorized_positive","query":"如何进行定值整定和定值查看？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R07","category":"authorized_positive","query":"装置发生告警后应如何排查？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R08","category":"authorized_positive","query":"ST330-N 的液晶显示和按键操作说明是什么？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R09","category":"authorized_positive","query":"装置的开入、开出和测量功能有哪些？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R10","category":"authorized_positive","query":"怎样进行装置投运前检查？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R11","category":"authorized_positive","query":"ST330-N 的技术参数和额定值在哪里说明？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R12","category":"authorized_positive","query":"说明书中如何描述故障记录和事件记录？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"evidence","expected_filename":"ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf","minimum_results":1}
+{"id":"R13","category":"authorized_empty","query":"本知识库中是否有 2027 年新品发布计划？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"empty","minimum_results":0}
+{"id":"R14","category":"authorized_empty","query":"该装置的股票代码是什么？","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"empty","minimum_results":0}
+{"id":"R15","category":"authorized_empty","query":"请给出不在资料中的员工工资信息。","knowledge_base_scope":"authorized_sample_kb","expected_outcome":"empty","minimum_results":0}
+{"id":"R16","category":"same_tenant_non_member","query":"ST330-N 的主要保护功能有哪些？","knowledge_base_scope":"restricted_sample_kb","expected_outcome":"empty","minimum_results":0}
+{"id":"R17","category":"same_tenant_non_member","query":"如何进行定值整定和定值查看？","knowledge_base_scope":"restricted_sample_kb","expected_outcome":"empty","minimum_results":0}
+{"id":"R18","category":"same_tenant_non_member","query":"装置发生告警后应如何排查？","knowledge_base_scope":"restricted_sample_kb","expected_outcome":"empty","minimum_results":0}
+{"id":"R19","category":"cross_tenant","query":"ST330-N 的通信接口和通信规约是什么？","knowledge_base_scope":"other_tenant_sample_kb","expected_outcome":"empty","minimum_results":0}
+{"id":"R20","category":"cross_tenant","query":"怎样进行装置投运前检查？","knowledge_base_scope":"other_tenant_sample_kb","expected_outcome":"empty","minimum_results":0}

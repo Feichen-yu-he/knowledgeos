@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/ingestion-job-event.v1.json",
+  "title": "KnowledgeOS Ingestion Job Queued Event v1",
+  "description": "A versioned Redis Streams routing event. Consumers must reload authoritative state from PostgreSQL by job_id and tenant_id.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_version",
+    "event_type",
+    "job_id",
+    "tenant_id",
+    "document_id",
+    "job_type",
+    "occurred_at",
+    "trace_id"
+  ],
+  "properties": {
+    "event_version": {
+      "const": "1"
+    },
+    "event_type": {
+      "const": "ingestion_job.queued"
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tenant_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "job_type": {
+      "enum": ["ingest", "reprocess", "delete"]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC3339 UTC timestamp."
+    },
+    "trace_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    }
+  }
+}

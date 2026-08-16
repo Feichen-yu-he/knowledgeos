@@ -1,0 +1,69 @@
+"""Typed, environment-based application configuration."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings. Values are loaded from environment variables or `.env`."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "KnowledgeOS Backend"
+    app_version: str = "0.1.0"
+    app_env: str = "development"
+    debug: bool = False
+    log_level: str = "INFO"
+    api_v1_prefix: str = "/api/v1"
+    docs_enabled: bool = True
+    allowed_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    database_url: str = "postgresql+asyncpg://knowledgeos:knowledgeos@localhost:5432/knowledgeos"
+    document_upload_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1)
+    object_storage_endpoint_url: str = "http://localhost:9000"
+    object_storage_access_key: SecretStr | None = None
+    object_storage_secret_key: SecretStr | None = None
+    object_storage_bucket: str = "knowledgeos-documents"
+    object_storage_region: str = "us-east-1"
+    object_storage_use_ssl: bool = False
+    object_storage_tls_verify: bool = False
+    redis_url: str = "redis://localhost:6379/0"
+    ingestion_stream_name: str = "knowledgeos:ingestion:v1"
+    ingestion_stream_max_len: int = Field(default=10_000, ge=1)
+    rag_service_base_url: str = "http://localhost:8100"
+    rag_internal_service_token: SecretStr | None = None
+    rag_service_timeout_seconds: float = Field(default=30, gt=0, le=120)
+    retrieval_default_top_k: int = Field(default=8, ge=1, le=20)
+    retrieval_max_top_k: int = Field(default=20, ge=1, le=100)
+    retrieval_query_max_length: int = Field(default=2000, ge=1, le=20_000)
+    # Cosine scores are bounded to [-1, 1]. This remains a server-owned policy value.
+    retrieval_min_score: float = Field(default=0.55, ge=-1, le=1)
+    auth_jwt_secret: SecretStr | None = None
+    auth_jwt_algorithm: str = "HS256"
+    auth_access_token_ttl_minutes: int = Field(default=30, ge=1, le=24 * 60)
+    auth_cookie_name: str = "knowledgeos_access_token"
+    auth_cookie_secure: bool = False
+    auth_cookie_httponly: bool = True
+    auth_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    auth_cookie_domain: str | None = None
+
+    @model_validator(mode="after")
+    def require_http_only_auth_cookie(self) -> "Settings":
+        """Disallow a configuration that would expose the access token to browser scripts."""
+        if not self.auth_cookie_httponly:
+            raise ValueError("AUTH_COOKIE_HTTPONLY must remain true")
+        if self.retrieval_default_top_k > self.retrieval_max_top_k:
+            raise ValueError("RETRIEVAL_DEFAULT_TOP_K must not exceed RETRIEVAL_MAX_TOP_K")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached settings for the current process."""
+    return Settings()
