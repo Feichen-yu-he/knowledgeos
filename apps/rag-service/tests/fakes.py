@@ -61,7 +61,7 @@ def make_answers_request(**overrides: object) -> AnswersStreamRequest:
         "knowledge_base_ids": [uuid4()],
         "query": "ST330-N 保护测控单元有哪些告警功能？",
         "history": [],
-        "retrieval_config_version": "v2",
+        "retrieval_config_version": "v3",
     }
     defaults.update(overrides)
     return AnswersStreamRequest(**defaults)  # type: ignore[arg-type]
@@ -72,10 +72,12 @@ class FakeReranker:
         self.scores = scores
         self.error = error
         self.calls = 0
+        self.last_passage_count = 0
         self.warmed = False
 
     def rerank(self, query: str, passages: list[str]) -> list[float]:
         self.calls += 1
+        self.last_passage_count = len(passages)
         if self.error:
             raise RetrievalError("reranker_failed", "fake reranker failure")
         if self.scores is not None:

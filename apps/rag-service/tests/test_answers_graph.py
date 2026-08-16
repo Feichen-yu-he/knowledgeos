@@ -441,3 +441,27 @@ def test_error_data_schema_is_available_for_error_events() -> None:
         "message": "safe",
         "trace_id": "t",
     }
+
+
+@pytest.mark.asyncio
+async def test_rerank_candidate_limit_trims_fused_candidates() -> None:
+    reranker = FakeReranker()
+    vector_chunks = [make_evidence_chunk() for _ in range(40)]
+    service = make_service(pipeline_settings(), vector_chunks=vector_chunks, reranker=reranker)
+    summary, _, _ = await run(service)
+    # default rerank_candidate_limit=16 caps the cross-encoder input even though
+    # 40 fused candidates survived fusion.
+    assert summary.fused_candidate_count == 40
+    assert reranker.last_passage_count == 16
+    assert summary.reranked_candidate_count == 8
+
+
+@pytest.mark.asyncio
+async def test_rerank_candidate_limit_does_not_pad_small_sets() -> None:
+    reranker = FakeReranker()
+    vector_chunks = [make_evidence_chunk() for _ in range(5)]
+    service = make_service(pipeline_settings(), vector_chunks=vector_chunks, reranker=reranker)
+    summary, _, _ = await run(service)
+    assert summary.fused_candidate_count == 5
+    assert reranker.last_passage_count == 5
+    assert summary.reranked_candidate_count == 5

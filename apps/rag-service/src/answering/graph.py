@@ -219,10 +219,14 @@ def build_answers_graph(
         reranked: list[ScoredCandidate] = []
         if settings.reranker_enabled:
             try:
-                passages = [_passage_text(item.candidate) for item in fused]
+                # Rerank only the RRF top-N: cross-encoder latency is the dominant
+                # cost, and lower-RRF candidates almost never survive to the final
+                # evidence set, so they do not justify a full-pass cost.
+                candidates_to_rank = fused[: settings.rerank_candidate_limit]
+                passages = [_passage_text(item.candidate) for item in candidates_to_rank]
                 scores = await asyncio.to_thread(reranker.rerank, request.query, passages)
                 paired = sorted(
-                    zip(fused, scores, strict=False),
+                    zip(candidates_to_rank, scores, strict=False),
                     key=lambda pair: (pair[1], pair[0].rrf_score),
                     reverse=True,
                 )
