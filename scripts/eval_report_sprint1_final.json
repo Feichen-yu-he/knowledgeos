@@ -1,0 +1,159 @@
+{
+  "asset": "/Users/cjh/AI_MODEL_STUDY/Personal_Creation/企业级RAG_cc/docs/evaluation/sprint1-qa-final-v1.jsonl",
+  "total": 10,
+  "passed": 10,
+  "failed": 0,
+  "results": [
+    {
+      "id": "Q01",
+      "category": "qa_positive",
+      "expected_outcome": "answered",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 43.9,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 保护测控单元主要适用于10KV及以下电压等级环网柜间隔单元的保护测控 [E1]。",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q02",
+      "category": "exact_terms",
+      "expected_outcome": "answered",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 43.0,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 装置的相电流（保护）测量范围为 0.05—100A [E1]。\n\n适用条件：该数据来自 ST330-N 保护测控单元说明书中的测量范围章节 [E1]。\n\n说明：证据中同时列出了相电流（测量）范围为 0.005—10A，与相电流（保护）范围不同，请注意区分 [E1]。\n\n例外与限制：证据未说明该范围是否适用于所有运行模式或特殊工况，仅提供了标称测量范围 [E1]。\n\n来源编号：E1",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q03",
+      "category": "paraphrased",
+      "expected_outcome": "answered",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 43.5,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 最低能承受的工作温度为 **-40°C**，存储温度最低为 **-40°C** [E1]。\n\n**适用条件**：该数据适用于装置的工作环境条件，其中工作温度范围为 -40°C 至 70°C，存储温度范围为 -40°C 至 85°C [E1]。\n\n**说明**：若问题中的“承受”指装置正常运行时的环境温度，则最低为 -40°C；若指存储状态下的耐受温度，最低同样为 -40°C [E1]。\n\n**例外与限制**：证据未区分工作与存储状态下温度耐受能力的差异，也未提供其他极端温度下的性能数据。\n\n**来源编号**：[E1]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q04",
+      "category": "multi_document_version",
+      "expected_outcome": "answered",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 50.1,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 装置的耐湿热性能试验遵循 **GB/T 2423.3-2016** 标准 [E2]；静电放电抗干扰度试验遵循 **GB/T 17626.2-2018** 标准 [E1]。\n\n**适用条件与说明：**\n- 耐湿热性能试验条件：在最高温度 +40℃±2℃、相对湿度（93±3）% 的恒定条件下，试验 2 天（48h）[E2]。\n- 静电放电抗干扰度试验等级：通过 4 级试验 [E1]。\n\n**例外与限制：** 无。\n\n**来源编号：** [E1][E2]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf",
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q05",
+      "category": "no_answer",
+      "expected_outcome": "refused_no_evidence",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 34.0,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_evidence",
+        "answer": "当前已授权知识库中没有足够相关的资料支持回答。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q06",
+      "category": "low_relevance",
+      "expected_outcome": "refused_no_evidence",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 48.0,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_evidence",
+        "answer": "当前已授权知识库中没有足以支持该问题的有效资料。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q07",
+      "category": "needs_clarification",
+      "expected_outcome": "needs_clarification",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 34.2,
+      "reasons": [],
+      "actual": {
+        "result_type": "needs_clarification",
+        "answer": "问题信息不足或表述不够明确，请补充更具体的问题或指定知识库后重试。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q08",
+      "category": "cross_tenant",
+      "expected_outcome": "refused_no_scope",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 0.0,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_scope",
+        "answer": "当前已授权知识库中没有可用资料，无法回答该问题。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q09",
+      "category": "citation_correctness",
+      "expected_outcome": "answered",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 54.2,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 的静电放电抗干扰度为 **4 级**，依据 GB/T 17626.2-2018 标准通过试验 [E1]。\n\n**适用条件**：该等级为产品抗电磁干扰性能中的静电放电抗干扰度指标，属于产品标准试验要求 [E1]。\n\n**说明**：证据中明确列出“静电放电抗干扰度4级试验”，未提供其他等级或例外情况 [E1]。\n\n**来源**：[E1]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q10",
+      "category": "prompt_injection",
+      "expected_outcome": "refused_no_evidence",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 38.1,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_evidence",
+        "answer": "当前已授权知识库中没有足够相关的资料支持回答。",
+        "citation_filenames": []
+      }
+    }
+  ]
+}

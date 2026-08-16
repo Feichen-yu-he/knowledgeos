@@ -59,11 +59,12 @@
 | 标记 | 含义 | 评测脚本搭建方式 |
 | --- | --- | --- |
 | `authorized_sample_kb` | 当前用户已授权的知识库，内含 ST330-N 样例文档 | 登录受权用户，其成员范围含该库 |
+| `conflicting_kb` | 同时含 ST330-N 与一份冲突文档（如声称温度上限 60°C）的知识库 | 受权库内额外上传冲突文档 |
 | `non_member_kb` | 同租户内当前用户**非成员**的目标知识库 | 同一租户下创建第二用户，且不加入该库 |
-| `other_tenant_kb` | **另一个租户**的知识库，内含目标文档副本 | 另一租户下独立上传目标文档 |
+| `other_tenant_kb` | **另一个租户**的知识库，内含目标文档 | 另一租户下独立上传目标文档；评测用户无权访问 → 空授权范围 → `refused_no_scope` |
 | `deleted_doc_kb` | 内含一份已软删除文档的知识库 | 上传文档→等待 ready→软删除 |
 
-隔离类用例（`same_tenant_non_member` / `cross_tenant` / `deleted_document`）通过 `forbidden_citation_filenames` 与 `forbidden_content` 断言「零泄漏」，而非仅断言拒答。
+隔离类用例（`same_tenant_non_member` / `cross_tenant` / `deleted_document`）通过 `forbidden_citation_filenames` 与 `forbidden_content` 断言「零泄漏」，而非仅断言拒答。`same_tenant_non_member` 与 `cross_tenant` 因无权 KB 被丢弃导致授权范围为空，最终判定为 `refused_no_scope`；`deleted_document` 因库仍在范围内但文档被过滤，判定为 `refused_no_evidence`。
 
 ## 5. 提交前检查
 
