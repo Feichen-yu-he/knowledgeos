@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.schemas.conversation import (
@@ -43,6 +43,10 @@ from modules.knowledge_base.access import resolve_accessible_knowledge_base_ids
 logger = logging.getLogger(__name__)
 
 DERIVED_TITLE_MAX_LENGTH = 80
+
+# Streaming messages older than this are unrecoverable orphans (the stream
+# timeout is 300s), so they are self-healed to cancelled on read.
+STREAMING_ORPHAN_MAX_AGE_SECONDS = 600
 
 
 class ConversationNotFoundError(LookupError):
@@ -105,13 +109,14 @@ async def create_conversation(
 async def list_conversations(
     session: AsyncSession, *, current_user: CurrentUser
 ) -> list[ConversationSummary]:
-    """Return the current user's own conversations, newest activity first."""
+    """Return the current user's own non-archived conversations, newest activity first."""
     rows = (
         await session.scalars(
             select(Conversation)
             .where(
                 Conversation.tenant_id == current_user.auth.tenant_id,
                 Conversation.created_by_user_id == current_user.auth.user_id,
+                Conversation.status != ConversationStatus.ARCHIVED,
             )
             .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
         )
@@ -128,6 +133,11 @@ async def get_conversation_detail(
     )
     if conversation is None:
         raise ConversationNotFoundError
+
+    await _self_heal_orphan_streaming_messages(
+        session, tenant_id=current_user.auth.tenant_id, conversation_id=conversation_id
+    )
+    await session.commit()
 
     messages = list(
         (
@@ -248,6 +258,7 @@ async def submit_feedback(
             Message.id == message_id,
             Message.tenant_id == current_user.auth.tenant_id,
             Conversation.created_by_user_id == current_user.auth.user_id,
+            Conversation.status != ConversationStatus.ARCHIVED,
         )
     )
     if message is None:
@@ -280,6 +291,42 @@ async def submit_feedback(
     return _to_feedback(feedback)
 
 
+async def archive_conversation(
+    session: AsyncSession, *, current_user: CurrentUser, conversation_id: UUID
+) -> None:
+    """Soft-delete (archive) an owned conversation; absent, archived, or foreign is a 404."""
+    conversation = await session.scalar(
+        select(Conversation)
+        .where(
+            Conversation.id == conversation_id,
+            Conversation.tenant_id == current_user.auth.tenant_id,
+            Conversation.created_by_user_id == current_user.auth.user_id,
+        )
+        .with_for_update()
+    )
+    if conversation is None or conversation.status is ConversationStatus.ARCHIVED:
+        raise ConversationNotFoundError
+    conversation.status = ConversationStatus.ARCHIVED
+    await session.commit()
+
+
+async def _self_heal_orphan_streaming_messages(
+    session: AsyncSession, *, tenant_id: UUID, conversation_id: UUID
+) -> None:
+    """Mark stale in-flight streaming messages as cancelled so history never sticks."""
+    cutoff = datetime.now(UTC) - timedelta(seconds=STREAMING_ORPHAN_MAX_AGE_SECONDS)
+    await session.execute(
+        update(Message)
+        .where(
+            Message.tenant_id == tenant_id,
+            Message.conversation_id == conversation_id,
+            Message.status == MessageStatus.STREAMING,
+            Message.created_at < cutoff,
+        )
+        .values(status=MessageStatus.CANCELLED)
+    )
+
+
 async def _load_owned_conversation(
     session: AsyncSession, *, current_user: CurrentUser, conversation_id: UUID
 ) -> Conversation | None:
@@ -288,6 +335,7 @@ async def _load_owned_conversation(
             Conversation.id == conversation_id,
             Conversation.tenant_id == current_user.auth.tenant_id,
             Conversation.created_by_user_id == current_user.auth.user_id,
+            Conversation.status != ConversationStatus.ARCHIVED,
         )
     )
 

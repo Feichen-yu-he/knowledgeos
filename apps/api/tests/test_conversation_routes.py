@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -1033,3 +1033,132 @@ async def test_cancelled_error_shield_finalizes_cancelled(
         assistant = await session.get(Message, assistant_id)
     assert assistant is not None
     assert assistant.status is MessageStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_get_detail_self_heals_orphan_streaming_message(
+    conversation_client: AsyncClient, conversation_test_data: ConversationTestData
+) -> None:
+    data = conversation_test_data
+    _authenticate(conversation_client, user_id=data.member_user_id, tenant_id=data.tenant_id)
+    conversation_id = UUID((await _create_conversation(conversation_client))["id"])
+
+    async with AsyncSessionLocal() as session:
+        session.add(
+            Message(
+                tenant_id=data.tenant_id,
+                conversation_id=conversation_id,
+                ordinal=0,
+                role=MessageRole.ASSISTANT,
+                content="",
+                status=MessageStatus.STREAMING,
+                trace_id="orphan-trace",
+                created_at=datetime.now(UTC) - timedelta(minutes=11),
+            )
+        )
+        await session.commit()
+
+    response = await conversation_client.get(f"/api/v1/conversations/{conversation_id}")
+
+    assert response.status_code == 200
+    assistant = next(
+        message for message in response.json()["messages"] if message["role"] == "assistant"
+    )
+    assert assistant["status"] == "cancelled"
+
+    async with AsyncSessionLocal() as session:
+        persisted = await session.scalar(
+            select(Message).where(
+                Message.tenant_id == data.tenant_id,
+                Message.conversation_id == conversation_id,
+                Message.role == MessageRole.ASSISTANT,
+            )
+        )
+    assert persisted is not None
+    assert persisted.status is MessageStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_delete_conversation_archives_and_hides(
+    conversation_client: AsyncClient, conversation_test_data: ConversationTestData
+) -> None:
+    data = conversation_test_data
+    _authenticate(conversation_client, user_id=data.member_user_id, tenant_id=data.tenant_id)
+    conversation_a = await _create_conversation(conversation_client)
+    conversation_b = await _create_conversation(conversation_client)
+    conversation_a_id = conversation_a["id"]
+
+    # A same-tenant non-owner cannot delete.
+    _authenticate(conversation_client, user_id=data.admin_user_id, tenant_id=data.tenant_id)
+    assert (
+        await conversation_client.delete(f"/api/v1/conversations/{conversation_a_id}")
+    ).status_code == 404
+
+    # A cross-tenant user cannot delete.
+    _authenticate(
+        conversation_client, user_id=data.other_tenant_user_id, tenant_id=data.other_tenant_id
+    )
+    assert (
+        await conversation_client.delete(f"/api/v1/conversations/{conversation_a_id}")
+    ).status_code == 404
+
+    # The owner deletes (archives) successfully.
+    _authenticate(conversation_client, user_id=data.member_user_id, tenant_id=data.tenant_id)
+    assert (
+        await conversation_client.delete(f"/api/v1/conversations/{conversation_a_id}")
+    ).status_code == 204
+
+    list_response = await conversation_client.get("/api/v1/conversations")
+    assert list_response.status_code == 200
+    listed_ids = [item["id"] for item in list_response.json()["items"]]
+    assert conversation_a_id not in listed_ids
+    assert conversation_b["id"] in listed_ids
+
+    assert (
+        await conversation_client.get(f"/api/v1/conversations/{conversation_a_id}")
+    ).status_code == 404
+    assert (
+        await conversation_client.delete(f"/api/v1/conversations/{conversation_a_id}")
+    ).status_code == 404
+    assert (
+        await conversation_client.post(
+            f"/api/v1/conversations/{conversation_a_id}/messages:stream", json={"query": "hi"}
+        )
+    ).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_feedback_on_archived_conversation_returns_404(
+    conversation_client: AsyncClient, conversation_test_data: ConversationTestData
+) -> None:
+    data = conversation_test_data
+    _authenticate(conversation_client, user_id=data.member_user_id, tenant_id=data.tenant_id)
+    conversation_id = UUID((await _create_conversation(conversation_client))["id"])
+
+    fake = FakeAnswerStreamClient(
+        events=[
+            _completed(
+                trace_id="feedback-archive-trace",
+                answer="Answer [E1]",
+                citations=[
+                    _evidence(document_id=data.ready_document_id, chunk_id=data.ready_chunk_id)
+                ],
+            )
+        ]
+    )
+    _override_answer_client(fake)
+    stream_response = await conversation_client.post(
+        f"/api/v1/conversations/{conversation_id}/messages:stream",
+        headers={"X-Trace-Id": "feedback-archive-trace"},
+        json={"query": "policy"},
+    )
+    assistant_message_id = _parse_sse(stream_response.text)[-1][1]["message_id"]
+
+    assert (
+        await conversation_client.delete(f"/api/v1/conversations/{conversation_id}")
+    ).status_code == 204
+
+    feedback_response = await conversation_client.post(
+        f"/api/v1/messages/{assistant_message_id}/feedback", json={"rating": "helpful"}
+    )
+    assert feedback_response.status_code == 404

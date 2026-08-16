@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,7 @@ from api.schemas.conversation import (
 )
 from clients.rag_service import RagServiceClient
 from core.config import get_settings
-from modules.conversation.models import Conversation
+from modules.conversation.models import Conversation, ConversationStatus
 from modules.identity.auth_service import CurrentUser
 from repositories.session import get_db_session
 from services.answer_stream import build_answer_stream_response, stream_answer_events
@@ -32,6 +32,7 @@ from services.conversation_service import (
     FeedbackTargetError,
     InvalidScopeError,
     TurnInFlightError,
+    archive_conversation,
     begin_message_turn,
     create_conversation,
     get_conversation_detail,
@@ -88,6 +89,21 @@ async def get_conversation(
         raise _conversation_not_found() from None
 
 
+@conversations_router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation(
+    conversation_id: UUID,
+    current_user: Annotated[CurrentUser, Depends(require_active_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    try:
+        await archive_conversation(
+            session, current_user=current_user, conversation_id=conversation_id
+        )
+    except ConversationNotFoundError:
+        raise _conversation_not_found() from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @conversations_router.post("/{conversation_id}/messages:stream")
 async def post_message_stream(
     conversation_id: UUID,
@@ -113,6 +129,7 @@ async def post_message_stream(
             Conversation.id == conversation_id,
             Conversation.tenant_id == current_user.auth.tenant_id,
             Conversation.created_by_user_id == current_user.auth.user_id,
+            Conversation.status != ConversationStatus.ARCHIVED,
         )
         .with_for_update()
     )
