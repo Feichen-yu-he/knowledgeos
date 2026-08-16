@@ -95,10 +95,25 @@ describe("chat mappers", () => {
     const withQuery = mapMessageToViewModel(failed, "如何处理租户隔离？");
     expect(withQuery.statusLabel).toBe("回答失败");
     expect(withQuery.statusTone).toBe("danger");
-    expect(withQuery.retry).toEqual({ enabled: true, query: "如何处理租户隔离？" });
+    expect(withQuery.retry).toEqual({ enabled: true, query: "如何处理租户隔离？", label: "回答失败，可重试" });
     expect(withQuery.canGiveFeedback).toBe(false);
 
     expect(mapMessageToViewModel(failed).retry).toBeNull();
+  });
+
+  it("does not offer a retry for user-cancelled messages", () => {
+    const cancelled: MessageDetailApi = {
+      ...assistantMessage,
+      status: "cancelled",
+      result_type: null,
+      content: "部分已生成内容",
+      citations: [],
+      my_feedback: null,
+    };
+
+    const viewModel = mapMessageToViewModel(cancelled, "如何处理租户隔离？");
+    expect(viewModel.statusLabel).toBe("已停止生成");
+    expect(viewModel.retry).toBeNull();
   });
 
   it("maps a conversation summary view model", () => {

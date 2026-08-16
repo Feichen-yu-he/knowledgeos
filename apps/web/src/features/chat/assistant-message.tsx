@@ -61,7 +61,7 @@ export function AssistantMessage({ message, onSubmitFeedback, onRetry }: Assista
 
         {retry ? (
           <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-[#fffaf3] px-4 py-3">
-            <span className="text-xs leading-5 text-[#b54708]">回答未完成，可保留已生成内容并重试。</span>
+            <span className="text-xs leading-5 text-[#b54708]">{retry.label}</span>
             <button
               type="button"
               onClick={() => onRetry(retry.query)}

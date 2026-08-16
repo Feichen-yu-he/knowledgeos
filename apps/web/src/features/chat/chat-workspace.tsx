@@ -46,6 +46,8 @@ type PendingAssistant = {
   resultType: MessageResultTypeApi | null;
   citations: CitationApi[];
   feedback: FeedbackApi | null;
+  /** True when the stream dropped unexpectedly (network / proxy cut), vs an explicit server error. */
+  interrupted: boolean;
 };
 
 let pendingSequence = 0;
@@ -302,6 +304,31 @@ export function ChatWorkspace() {
     }
   }
 
+  async function handleDeleteConversation(conversationId: string) {
+    abortInFlight();
+    setPending(null);
+    setSendError(null);
+
+    try {
+      await conversationApi.delete(conversationId);
+    } catch (error) {
+      if (isApiStatus(error, 401)) {
+        await refreshSession();
+        return;
+      }
+      setSendError("会话删除失败，请稍后重试。");
+      return;
+    }
+
+    setConversations((current) => current.filter((conversation) => conversation.id !== conversationId));
+
+    if (activeConversationIdRef.current === conversationId) {
+      setActiveConversation(null);
+      setActiveDetail(null);
+      setActiveDetailState("idle");
+    }
+  }
+
   async function handleSend(question: string, source: "composer" | "retry") {
     const normalized = question.trim();
 
@@ -368,6 +395,7 @@ export function ChatWorkspace() {
       resultType: null,
       citations: [],
       feedback: null,
+      interrupted: false,
     });
 
     try {
@@ -440,8 +468,9 @@ export function ChatWorkspace() {
         await refreshSession();
         return;
       }
+      const interrupted = error instanceof TypeError || (error instanceof ApiError && error.status === 0);
       setPending((current) =>
-        current ? { ...current, phase: "failed", errorMessage: getStreamErrorMessage(error) } : current,
+        current ? { ...current, phase: "failed", interrupted, errorMessage: getStreamErrorMessage(error) } : current,
       );
     } finally {
       abortRef.current = null;
@@ -500,6 +529,7 @@ export function ChatWorkspace() {
             loading={conversationsState === "loading"}
             onCreate={() => void handleCreateConversation()}
             onSelect={handleSelectConversation}
+            onDelete={(conversationId) => void handleDeleteConversation(conversationId)}
           />
         </div>
 
@@ -585,7 +615,7 @@ function buildTimeline(
     const message = messages[index];
     let retryQuery: string | null = null;
 
-    if (message.role === "assistant" && (message.status === "failed" || message.status === "cancelled")) {
+    if (message.role === "assistant" && message.status === "failed") {
       for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
         if (messages[cursor].role === "user") {
           retryQuery = messages[cursor].content;
@@ -639,13 +669,15 @@ function mapPendingAssistantToViewModel(pending: PendingAssistant): ChatMessageV
     statusLabel = "已停止生成";
     statusTone = "neutral";
   } else if (pending.phase === "failed") {
-    statusLabel = "回答失败";
-    statusTone = "danger";
+    statusLabel = pending.interrupted ? "回答中断" : "回答失败";
+    statusTone = pending.interrupted ? "warning" : "danger";
   }
 
+  // Only a passive interruption/failure offers a retry; a user-initiated stop
+  // (cancelled) does not, so it never shows the retry prompt block.
   const retry =
-    pending.phase === "cancelled" || pending.phase === "failed"
-      ? { enabled: true, query: pending.userQuery }
+    pending.phase === "failed"
+      ? { enabled: true, query: pending.userQuery, label: pending.interrupted ? "回答中断，可重试" : "回答失败，可重试" }
       : null;
 
   return {

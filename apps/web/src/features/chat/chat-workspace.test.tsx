@@ -5,13 +5,14 @@ import { ApiError } from "@/lib/api/client";
 
 import { ChatWorkspace } from "./chat-workspace";
 
-const { refreshSessionMock, knowledgeBaseListMock, conversationCreateMock, conversationListMock, conversationGetMock, streamMessageMock, feedbackSubmitMock } =
+const { refreshSessionMock, knowledgeBaseListMock, conversationCreateMock, conversationListMock, conversationGetMock, conversationDeleteMock, streamMessageMock, feedbackSubmitMock } =
   vi.hoisted(() => ({
     refreshSessionMock: vi.fn(),
     knowledgeBaseListMock: vi.fn(),
     conversationCreateMock: vi.fn(),
     conversationListMock: vi.fn(),
     conversationGetMock: vi.fn(),
+    conversationDeleteMock: vi.fn(),
     streamMessageMock: vi.fn(),
     feedbackSubmitMock: vi.fn(),
   }));
@@ -36,6 +37,7 @@ vi.mock("@/features/chat/api", () => ({
     create: conversationCreateMock,
     list: conversationListMock,
     get: conversationGetMock,
+    delete: conversationDeleteMock,
   },
   streamMessage: streamMessageMock,
 }));
@@ -131,6 +133,7 @@ beforeEach(() => {
   conversationListMock.mockResolvedValue({ items: [] });
   conversationGetMock.mockResolvedValue({ ...createdConversation, messages: [] });
   conversationCreateMock.mockResolvedValue(createdConversation);
+  conversationDeleteMock.mockResolvedValue(undefined);
   streamMessageMock.mockReset();
   feedbackSubmitMock.mockResolvedValue({
     id: "9d0f2b1a-4c6e-4b8a-9d5f-2e1a0b3c4d5e",
@@ -273,6 +276,19 @@ describe("ChatWorkspace streaming", () => {
     expect(await screen.findByText("回答失败")).toBeTruthy();
     expect(screen.getByText("排序服务暂时不可用")).toBeTruthy();
     expect(screen.getByText("本次回答编号 trace-error")).toBeTruthy();
+    expect(screen.getByText("回答失败，可重试")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+  });
+
+  it("marks an unexpected stream drop as interrupted with a neutral retry", async () => {
+    streamMessageMock.mockRejectedValue(new ApiError("答案流意外中断，未收到完成事件，请重试。", 0));
+
+    renderWorkspace();
+    await screen.findByText("开始你的第一次问答");
+    await ask("如何申请预算？");
+
+    expect(await screen.findByText("回答中断")).toBeTruthy();
+    expect(screen.getByText("回答中断，可重试")).toBeTruthy();
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
   });
 
@@ -325,10 +341,11 @@ describe("ChatWorkspace streaming", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "停止生成" }));
 
-    // Immediately marks the pending answer as stopped, keeping partial content + retry.
+    // Immediately marks the pending answer as stopped, keeping partial content but
+    // no retry block (a user-initiated stop is not a failure/interruption).
     expect(await screen.findByText("已停止生成")).toBeTruthy();
     expect(screen.getByText("部分已生成内容")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
 
     // The stop button flips back to submit, so the user can ask again immediately.
     expect(screen.queryByRole("button", { name: "停止生成" })).toBeNull();
@@ -467,7 +484,7 @@ describe("ChatWorkspace conversation management", () => {
     renderWorkspace();
 
     expect(await screen.findByText("如何处理租户隔离？")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /关于租户隔离的问题/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^关于租户隔离的问题/ })).toBeTruthy();
     expect(conversationGetMock).toHaveBeenCalledWith("6f2c3f1e-3f9a-4a1b-8f5e-3d1a0b1c2d3e");
   });
 
@@ -478,5 +495,116 @@ describe("ChatWorkspace conversation management", () => {
     fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
 
     await waitFor(() => expect(conversationCreateMock).toHaveBeenCalledWith({ knowledge_base_ids: [] }));
+  });
+
+  it("deletes a conversation after confirmation and removes it from the list", async () => {
+    conversationListMock.mockResolvedValue({
+      items: [
+        {
+          id: "6f2c3f1e-3f9a-4a1b-8f5e-3d1a0b1c2d3e",
+          title: "关于租户隔离的问题",
+          status: "active",
+          created_at: "2026-08-16T10:00:00Z",
+          updated_at: "2026-08-16T11:00:00Z",
+        },
+        {
+          id: "7f3d4f2f-4faa-4b2c-9f6f-4e2b1c2d3e4f",
+          title: "关于预算的问题",
+          status: "active",
+          created_at: "2026-08-16T10:10:00Z",
+          updated_at: "2026-08-16T10:10:00Z",
+        },
+      ],
+    });
+    conversationGetMock.mockResolvedValue(fullDetail);
+
+    renderWorkspace();
+    expect(await screen.findByRole("button", { name: /^关于租户隔离的问题/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除会话 关于租户隔离的问题" }));
+    expect(screen.getByText("删除后不可恢复")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    await waitFor(() =>
+      expect(conversationDeleteMock).toHaveBeenCalledWith("6f2c3f1e-3f9a-4a1b-8f5e-3d1a0b1c2d3e"),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^关于租户隔离的问题/ })).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: /^关于预算的问题/ })).toBeTruthy();
+  });
+
+  it("cancels a deletion without calling the API", async () => {
+    conversationListMock.mockResolvedValue({
+      items: [
+        {
+          id: "6f2c3f1e-3f9a-4a1b-8f5e-3d1a0b1c2d3e",
+          title: "关于租户隔离的问题",
+          status: "active",
+          created_at: "2026-08-16T10:00:00Z",
+          updated_at: "2026-08-16T11:00:00Z",
+        },
+      ],
+    });
+    conversationGetMock.mockResolvedValue(fullDetail);
+
+    renderWorkspace();
+    expect(await screen.findByRole("button", { name: /^关于租户隔离的问题/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除会话 关于租户隔离的问题" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    expect(conversationDeleteMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /^关于租户隔离的问题/ })).toBeTruthy();
+  });
+
+  it("shows an error when deletion fails", async () => {
+    conversationListMock.mockResolvedValue({
+      items: [
+        {
+          id: "6f2c3f1e-3f9a-4a1b-8f5e-3d1a0b1c2d3e",
+          title: "关于租户隔离的问题",
+          status: "active",
+          created_at: "2026-08-16T10:00:00Z",
+          updated_at: "2026-08-16T11:00:00Z",
+        },
+      ],
+    });
+    conversationGetMock.mockResolvedValue(fullDetail);
+    conversationDeleteMock.mockRejectedValue(new ApiError("会话不存在", 404));
+
+    renderWorkspace();
+    expect(await screen.findByRole("button", { name: /^关于租户隔离的问题/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除会话 关于租户隔离的问题" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    expect(await screen.findByText("会话删除失败，请稍后重试。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^关于租户隔离的问题/ })).toBeTruthy();
+  });
+
+  it("clears the workspace when deleting the active conversation", async () => {
+    conversationListMock.mockResolvedValue({
+      items: [
+        {
+          id: "6f2c3f1e-3f9a-4a1b-8f5e-3d1a0b1c2d3e",
+          title: "关于租户隔离的问题",
+          status: "active",
+          created_at: "2026-08-16T10:00:00Z",
+          updated_at: "2026-08-16T11:00:00Z",
+        },
+      ],
+    });
+    conversationGetMock.mockResolvedValue(fullDetail);
+
+    renderWorkspace();
+    expect(await screen.findByText("如何处理租户隔离？")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除会话 关于租户隔离的问题" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+
+    await waitFor(() => expect(conversationDeleteMock).toHaveBeenCalled());
+    expect(await screen.findByText("开始你的第一次问答")).toBeTruthy();
   });
 });

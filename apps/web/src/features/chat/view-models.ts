@@ -15,7 +15,7 @@ export type ChatMessageViewModel = {
   errorMessage: string | null;
   citations: CitationViewModel[];
   feedback: FeedbackApi | null;
-  retry: { enabled: boolean; query: string } | null;
+  retry: { enabled: boolean; query: string; label: string } | null;
   streaming: boolean;
   canGiveFeedback: boolean;
   createdAtLabel: string | null;

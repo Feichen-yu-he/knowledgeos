@@ -70,7 +70,7 @@ export function mapMessageToViewModel(
     statusTone = "info";
   }
 
-  const retryEnabled = message.role === "assistant" && (message.status === "failed" || message.status === "cancelled");
+  const retryEnabled = message.role === "assistant" && message.status === "failed";
 
   return {
     uiKey: message.id,
@@ -83,7 +83,7 @@ export function mapMessageToViewModel(
     errorMessage: null,
     citations: message.citations.map(mapCitationToViewModel),
     feedback: message.my_feedback,
-    retry: retryEnabled && retryQuery ? { enabled: true, query: retryQuery } : null,
+    retry: retryEnabled && retryQuery ? { enabled: true, query: retryQuery, label: "回答失败，可重试" } : null,
     streaming: message.status === "streaming",
     canGiveFeedback: message.role === "assistant" && message.status === "completed",
     createdAtLabel: formatTimestamp(message.created_at),

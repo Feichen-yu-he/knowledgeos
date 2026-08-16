@@ -371,6 +371,11 @@ export const conversationApi = {
 
     return parseConversationDetail(payload);
   },
+  delete: async (conversationId: string): Promise<void> => {
+    await request<void>(`/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "DELETE",
+    });
+  },
 };
 
 export async function streamMessage(
