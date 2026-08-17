@@ -1,6 +1,6 @@
 """Request and response DTOs for document upload and ingestion-job creation."""
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -52,6 +52,9 @@ class DocumentResponse(BaseModel):
     source_type: DocumentSourceType
     version: int
     is_current: bool
+    owner: str | None
+    effective_date: date | None
+    expiry_date: date | None
     created_at: datetime
     updated_at: datetime
     failure_reason: str | None

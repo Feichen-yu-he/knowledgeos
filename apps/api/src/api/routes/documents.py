@@ -1,5 +1,6 @@
 """Document upload, listing, and persistent ingestion-task HTTP API."""
 
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -55,6 +56,9 @@ async def post_knowledge_base_document(
     ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
     file: Annotated[UploadFile, File(...)],
     security_level: Annotated[int, Form(ge=0, le=3)] = 1,
+    owner: Annotated[str | None, Form()] = None,
+    effective_date: Annotated[date | None, Form()] = None,
+    expiry_date: Annotated[date | None, Form()] = None,
 ) -> UploadedDocumentResponse:
     try:
         upload = await validate_upload(
@@ -70,6 +74,9 @@ async def post_knowledge_base_document(
             upload=upload,
             object_storage=object_storage,
             security_level=security_level,
+            owner=owner,
+            effective_date=effective_date,
+            expiry_date=expiry_date,
             ingestion_queue=ingestion_queue,
         )
     except KnowledgeBaseNotFoundError:
@@ -153,6 +160,9 @@ async def post_document_version(
     ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
     file: Annotated[UploadFile, File(...)],
     security_level: Annotated[int, Form(ge=0, le=3)] = 1,
+    owner: Annotated[str | None, Form()] = None,
+    effective_date: Annotated[date | None, Form()] = None,
+    expiry_date: Annotated[date | None, Form()] = None,
 ) -> UploadedDocumentResponse:
     try:
         upload = await validate_upload(
@@ -168,6 +178,9 @@ async def post_document_version(
             upload=upload,
             object_storage=object_storage,
             security_level=security_level,
+            owner=owner,
+            effective_date=effective_date,
+            expiry_date=expiry_date,
             ingestion_queue=ingestion_queue,
         )
     except (DocumentNotFoundError, KnowledgeBaseNotFoundError):

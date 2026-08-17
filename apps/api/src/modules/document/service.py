@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -132,6 +132,9 @@ async def upload_document(
     upload: ValidatedUpload,
     object_storage: ObjectStorageClient,
     security_level: int,
+    owner: str | None,
+    effective_date: date | None,
+    expiry_date: date | None,
     ingestion_queue: IngestionQueue | None = None,
 ) -> UploadedDocumentResponse:
     """Store an object then atomically persist its document metadata and queued ingest job."""
@@ -140,6 +143,9 @@ async def upload_document(
     )
     if not _can_upload(current_user=current_user, member_role=member_role):
         raise KnowledgeBaseForbiddenError
+
+    owner = _normalize_governance_owner(owner)
+    _validate_governance_dates(effective_date, expiry_date)
 
     document_id = uuid4()
     document_family_id = uuid4()
@@ -180,6 +186,9 @@ async def upload_document(
         checksum=upload.checksum,
         created_by_user_id=current_user.auth.user_id,
         security_level=security_level,
+        owner=owner,
+        effective_date=effective_date,
+        expiry_date=expiry_date,
     )
     job = IngestionJob(
         tenant_id=current_user.auth.tenant_id,
@@ -225,6 +234,9 @@ async def create_document_version(
     upload: ValidatedUpload,
     object_storage: ObjectStorageClient,
     security_level: int,
+    owner: str | None,
+    effective_date: date | None,
+    expiry_date: date | None,
     ingestion_queue: IngestionQueue | None = None,
 ) -> UploadedDocumentResponse:
     """Upload a non-current replacement that becomes current only after worker finalization.
@@ -250,6 +262,10 @@ async def create_document_version(
     )
     if not _can_upload(current_user=current_user, member_role=member_role):
         raise KnowledgeBaseForbiddenError
+
+    owner = _normalize_governance_owner(owner)
+    _validate_governance_dates(effective_date, expiry_date)
+
     if not source.is_current:
         raise DocumentVersionConflictError("Only the current document version can be replaced")
     if source.status not in {DocumentStatus.READY, DocumentStatus.FAILED}:
@@ -312,6 +328,9 @@ async def create_document_version(
         checksum=upload.checksum,
         created_by_user_id=current_user.auth.user_id,
         security_level=security_level,
+        owner=owner,
+        effective_date=effective_date,
+        expiry_date=expiry_date,
     )
     job = IngestionJob(
         tenant_id=current_user.auth.tenant_id,
@@ -669,6 +688,18 @@ def _canonical_mime_type(suffix: str, uploaded_mime_type: str) -> str:
     return _CANONICAL_MIME_TYPES.get(suffix, "application/octet-stream")
 
 
+def _normalize_governance_owner(owner: str | None) -> str | None:
+    if owner is None:
+        return None
+    normalized = owner.strip()
+    return normalized or None
+
+
+def _validate_governance_dates(effective_date: date | None, expiry_date: date | None) -> None:
+    if effective_date is not None and expiry_date is not None and expiry_date < effective_date:
+        raise DocumentValidationError("expiry_date must not be earlier than effective_date")
+
+
 def _to_document_response(document: Document) -> DocumentResponse:
     return DocumentResponse(
         id=document.id,
@@ -681,6 +712,9 @@ def _to_document_response(document: Document) -> DocumentResponse:
         source_type=document.source_type,
         version=document.version,
         is_current=document.is_current,
+        owner=document.owner,
+        effective_date=document.effective_date,
+        expiry_date=document.expiry_date,
         created_at=document.created_at,
         updated_at=document.updated_at,
         failure_reason=document.failure_reason,

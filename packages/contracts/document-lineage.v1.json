@@ -1,0 +1,359 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "KnowledgeOS Document Lineage API",
+    "description": "Admin-only, read-only data-lineage trace. Given a message id, it returns the answer-to-source chain: the assistant answer, its citations, the cited chunks (with parent relationship and processing versions), the source documents, and the original object-storage keys. The endpoint is scoped to the authenticated tenant administrator's own tenant.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8000",
+      "description": "Local compose API"
+    }
+  ],
+  "paths": {
+    "/api/v1/admin/lineage/{message_id}": {
+      "parameters": [
+        {
+          "name": "message_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get the answer-to-source lineage for a message",
+        "description": "Returns the message and its citation chain. Each citation links to the chunk it cited (with parent chunk when present and the parser/chunker/embedding versions stamped at ingestion time), the source document metadata, and the original object key.",
+        "operationId": "getMessageLineage",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Message lineage trace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageLineage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated user is not a tenant administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Message not found or not in the current tenant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "knowledgeos_access_token"
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Authentication required or the session expired.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          }
+        }
+      },
+      "MessageLineage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "message_id",
+          "conversation_id",
+          "role",
+          "status",
+          "result_type",
+          "trace_id",
+          "answer",
+          "citations"
+        ],
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "streaming",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "result_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "answered",
+              "refused_no_scope",
+              "refused_no_evidence",
+              "needs_clarification",
+              "degraded",
+              "failed",
+              null
+            ]
+          },
+          "trace_id": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string",
+            "description": "The assistant message content."
+          },
+          "citations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineageCitation"
+            }
+          }
+        }
+      },
+      "LineageCitation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "document_version",
+          "section_path",
+          "page_number",
+          "document",
+          "chunk",
+          "parent_chunk"
+        ],
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "document_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "section_path": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "page_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "document": {
+            "$ref": "#/components/schemas/LineageDocument"
+          },
+          "chunk": {
+            "$ref": "#/components/schemas/LineageChunk"
+          },
+          "parent_chunk": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "chunk_id",
+              "content",
+              "parent_chunk_id",
+              "processing"
+            ],
+            "properties": {
+              "chunk_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "content": {
+                "type": "string"
+              },
+              "parent_chunk_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "processing": {
+                "$ref": "#/components/schemas/LineageProcessingVersions"
+              }
+            }
+          }
+        }
+      },
+      "LineageDocument": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "document_id",
+          "original_filename",
+          "version",
+          "source_type",
+          "checksum",
+          "object_key"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "original_filename": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_type": {
+            "type": "string",
+            "enum": [
+              "upload",
+              "connector"
+            ]
+          },
+          "checksum": {
+            "type": "string"
+          },
+          "object_key": {
+            "type": "string",
+            "description": "Original object-storage key for the source binary."
+          }
+        }
+      },
+      "LineageChunk": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "chunk_id",
+          "content",
+          "parent_chunk_id",
+          "processing"
+        ],
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "content": {
+            "type": "string"
+          },
+          "parent_chunk_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "processing": {
+            "$ref": "#/components/schemas/LineageProcessingVersions"
+          }
+        }
+      },
+      "LineageProcessingVersions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "parser_version",
+          "chunker_version",
+          "embedding_model_version"
+        ],
+        "properties": {
+          "parser_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chunker_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "embedding_model_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

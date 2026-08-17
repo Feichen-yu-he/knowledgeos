@@ -658,6 +658,9 @@ async def test_document_upload_persists_minio_object_document_and_ingestion_job(
         "source_type": "upload",
         "version": 1,
         "is_current": True,
+        "owner": None,
+        "effective_date": None,
+        "expiry_date": None,
         "created_at": ANY,
         "updated_at": ANY,
         "failure_reason": None,
@@ -1142,6 +1145,9 @@ async def test_database_failure_compensates_uploaded_object(
                 upload=upload,
                 object_storage=storage,
                 security_level=1,
+                owner=None,
+                effective_date=None,
+                expiry_date=None,
             )
 
     assert cleanup_key is not None
@@ -1184,6 +1190,9 @@ async def test_redis_publish_failure_keeps_uploaded_document_and_queued_job(
             upload=upload,
             object_storage=get_object_storage_client(),
             security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
             ingestion_queue=failing_queue,
         )
 
@@ -1240,3 +1249,58 @@ async def test_document_upload_security_level_persists_and_emits(
     events_by_document = {event["document_id"]: event for _, event in await _ingestion_events()}
     assert events_by_document[str(default_id)]["security_level"] == "1"
     assert events_by_document[str(level_id)]["security_level"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_document_upload_governance_metadata(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    endpoint = (
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/documents"
+    )
+
+    with_metadata = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("governed.txt", b"governed", "text/plain")},
+        data={
+            "owner": "  Data Governance Team  ",
+            "effective_date": "2026-01-01",
+            "expiry_date": "2026-12-31",
+        },
+    )
+    without_metadata = await knowledge_base_client.post(
+        endpoint, files={"file": ("plain.txt", b"plain", "text/plain")}
+    )
+    invalid_order = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("bad.txt", b"bad", "text/plain")},
+        data={"effective_date": "2026-12-31", "expiry_date": "2026-01-01"},
+    )
+
+    assert with_metadata.status_code == 201
+    assert without_metadata.status_code == 201
+    assert invalid_order.status_code == 422
+
+    governed = with_metadata.json()["document"]
+    assert governed["owner"] == "Data Governance Team"
+    assert governed["effective_date"] == "2026-01-01"
+    assert governed["expiry_date"] == "2026-12-31"
+
+    plain = without_metadata.json()["document"]
+    assert plain["owner"] is None
+    assert plain["effective_date"] is None
+    assert plain["expiry_date"] is None
+
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, UUID(governed["id"]))
+    assert document is not None
+    assert document.owner == "Data Governance Team"
+    assert document.effective_date is not None
+    assert document.effective_date.isoformat() == "2026-01-01"
+    assert document.expiry_date is not None
+    assert document.expiry_date.isoformat() == "2026-12-31"
