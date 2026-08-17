@@ -31,14 +31,23 @@ class FakeFetcher:
         self.error = error
         self.queries: list[tuple] = []
 
-    async def search_chunks(self, *, tenant_id, knowledge_base_ids, tsquery_text, limit):
-        self.queries.append((tenant_id, knowledge_base_ids, tsquery_text, limit))
+    async def search_chunks(
+        self, *, tenant_id, knowledge_base_ids, tsquery_text, limit, security_level
+    ):
+        self.queries.append((tenant_id, knowledge_base_ids, tsquery_text, limit, security_level))
         if self.error:
             raise RetrievalError("keyword_failed", "fake keyword failure")
         return self.results
 
     async def fetch_referenced_chunk(
-        self, *, tenant_id, allowed_knowledge_bases, document_id, chunk_id, document_version
+        self,
+        *,
+        tenant_id,
+        allowed_knowledge_bases,
+        document_id,
+        chunk_id,
+        document_version,
+        security_level,
     ):
         if self.error:
             raise RetrievalError("keyword_failed", "fake keyword failure")
@@ -51,7 +60,7 @@ async def test_channel_is_disabled_without_database_url() -> None:
         Settings(rag_internal_service_token="test"), fetcher=FakeFetcher()
     )
     execution = await service.retrieve(
-        tenant_id=uuid4(), knowledge_base_ids=[uuid4()], query="测试"
+        tenant_id=uuid4(), knowledge_base_ids=[uuid4()], query="测试", security_level=3
     )
     assert execution.outcome == "disabled"
     assert execution.candidates == []
@@ -62,7 +71,7 @@ async def test_stopword_only_query_does_not_touch_the_database() -> None:
     fetcher = FakeFetcher()
     service = KeywordRetrievalService(keyword_settings(), fetcher=fetcher)
     execution = await service.retrieve(
-        tenant_id=uuid4(), knowledge_base_ids=[uuid4()], query="请问"
+        tenant_id=uuid4(), knowledge_base_ids=[uuid4()], query="请问", security_level=3
     )
     assert execution.outcome == "empty"
     assert fetcher.queries == []
@@ -73,7 +82,7 @@ async def test_tsquery_tokens_are_forwarded_without_stopwords() -> None:
     fetcher = FakeFetcher()
     service = KeywordRetrievalService(keyword_settings(), fetcher=fetcher)
     await service.retrieve(
-        tenant_id=uuid4(), knowledge_base_ids=[uuid4()], query="设备有哪些告警？"
+        tenant_id=uuid4(), knowledge_base_ids=[uuid4()], query="设备有哪些告警？", security_level=3
     )
     assert len(fetcher.queries) == 1
     tsquery = fetcher.queries[0][2]
@@ -85,7 +94,9 @@ async def test_tsquery_tokens_are_forwarded_without_stopwords() -> None:
 async def test_empty_scope_never_queries_the_database() -> None:
     fetcher = FakeFetcher()
     service = KeywordRetrievalService(keyword_settings(), fetcher=fetcher)
-    execution = await service.retrieve(tenant_id=uuid4(), knowledge_base_ids=[], query="测试")
+    execution = await service.retrieve(
+        tenant_id=uuid4(), knowledge_base_ids=[], query="测试", security_level=3
+    )
     assert execution.outcome == "empty_scope"
     assert fetcher.queries == []
 
@@ -96,6 +107,7 @@ def test_keyword_sql_forces_all_security_filters() -> None:
     assert "d.knowledge_base_id = ANY($2::uuid[])" in sql
     assert "d.status = 'ready'" in sql
     assert "d.is_current" in sql
+    assert "d.security_level <= $5" in sql
     assert "to_tsquery('simple', $3)" in sql
     assert "ts_rank_cd" in sql
     assert "search_vector @@" in sql
@@ -137,6 +149,7 @@ async def test_history_revalidation_keeps_valid_and_drops_stale_references() -> 
         tenant_id=uuid4(),
         knowledge_base_ids=[candidate.knowledge_base_id],
         references=[(document_id, chunk_id, 2), (uuid4(), uuid4(), 1)],
+        security_level=3,
     )
     assert len(evidence) == 1
     assert evidence[0].chunk_id == chunk_id
@@ -154,6 +167,7 @@ async def test_history_revalidation_disabled_without_database_url() -> None:
             tenant_id=uuid4(),
             knowledge_base_ids=[uuid4()],
             references=[(uuid4(), uuid4(), 1)],
+            security_level=3,
         )
         == []
     )

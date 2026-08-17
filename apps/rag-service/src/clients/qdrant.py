@@ -14,6 +14,7 @@ from qdrant_client.models import (
     Filter,
     MatchAny,
     MatchValue,
+    Range,
     VectorParams,
 )
 
@@ -67,12 +68,14 @@ class QdrantVectorClient:
         tenant_id: UUID,
         knowledge_base_ids: list[UUID],
         limit: int,
+        security_level: int,
     ) -> tuple[list[Any], float]:
         """Run filtered Qdrant retrieval and return raw points plus elapsed milliseconds."""
         filter_ = build_retrieval_filter(
             tenant_id=tenant_id,
             knowledge_base_ids=knowledge_base_ids,
             embedding_model_version=self.settings.embedding_model_version,
+            security_level=security_level,
         )
         started = perf_counter()
         try:
@@ -91,9 +94,19 @@ class QdrantVectorClient:
 
 
 def build_retrieval_filter(
-    *, tenant_id: UUID, knowledge_base_ids: list[UUID], embedding_model_version: str
+    *,
+    tenant_id: UUID,
+    knowledge_base_ids: list[UUID],
+    embedding_model_version: str,
+    security_level: int,
 ) -> Filter:
-    """Build the non-optional pre-retrieval tenant, authorization, status, and version filter."""
+    """Build the non-optional pre-retrieval tenant, authorization, status, and version filter.
+
+    Document security is enforced with a ``must_not`` clause that excludes points
+    whose ``security_level`` is above the actor's. Legacy points with no
+    ``security_level`` are NOT matched by that range, so they survive here and
+    are re-checked precisely (treated as level 1) by ``map_safe_point``.
+    """
     return Filter(
         must=[
             FieldCondition(key="tenant_id", match=MatchValue(value=str(tenant_id))),
@@ -107,5 +120,8 @@ def build_retrieval_filter(
             FieldCondition(
                 key="embedding_model_version", match=MatchValue(value=embedding_model_version)
             ),
-        ]
+        ],
+        must_not=[
+            FieldCondition(key="security_level", range=Range(gt=security_level)),
+        ],
     )

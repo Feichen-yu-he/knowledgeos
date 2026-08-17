@@ -61,7 +61,7 @@ def make_answers_request(**overrides: object) -> AnswersStreamRequest:
         "knowledge_base_ids": [uuid4()],
         "query": "ST330-N 保护测控单元有哪些告警功能？",
         "history": [],
-        "retrieval_config_version": "v4",
+        "retrieval_config_version": "v5",
     }
     defaults.update(overrides)
     return AnswersStreamRequest(**defaults)  # type: ignore[arg-type]
@@ -124,7 +124,12 @@ class FakeKeywordRetriever:
         self.revalidate_calls = 0
 
     async def retrieve(
-        self, *, tenant_id: UUID, knowledge_base_ids: list[UUID], query: str
+        self,
+        *,
+        tenant_id: UUID,
+        knowledge_base_ids: list[UUID],
+        query: str,
+        security_level: int = 1,
     ) -> KeywordExecution:
         self.retrieve_calls += 1
         if self.error:
@@ -133,7 +138,12 @@ class FakeKeywordRetriever:
         return KeywordExecution(candidates=self.candidates, database_ms=1.0, outcome=outcome)
 
     async def revalidate_history_evidence(
-        self, *, tenant_id: UUID, knowledge_base_ids: list[UUID], references: list
+        self,
+        *,
+        tenant_id: UUID,
+        knowledge_base_ids: list[UUID],
+        references: list,
+        security_level: int = 1,
     ) -> list[Evidence]:
         self.revalidate_calls += 1
         return list(self.history_evidence)

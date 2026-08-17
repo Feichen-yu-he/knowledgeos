@@ -81,6 +81,7 @@ def test_unsafe_or_incomplete_qdrant_payloads_are_discarded() -> None:
             tenant_id=tenant_id,
             allowed_knowledge_bases={knowledge_base_id},
             embedding_model_version="bge-m3-v1",
+            security_level=3,
         )
         is not None
     )
@@ -99,9 +100,71 @@ def test_unsafe_or_incomplete_qdrant_payloads_are_discarded() -> None:
                 tenant_id=tenant_id,
                 allowed_knowledge_bases={knowledge_base_id},
                 embedding_model_version="bge-m3-v1",
+                security_level=3,
             )
             is None
         )
+
+
+def test_high_security_level_document_is_dropped_for_low_level_actor() -> None:
+    tenant_id, knowledge_base_id = uuid4(), uuid4()
+    payload = safe_payload(tenant_id, knowledge_base_id)
+    payload["security_level"] = 2
+    point = SimpleNamespace(payload=payload, score=0.8)
+    assert (
+        map_safe_point(
+            point,
+            tenant_id=tenant_id,
+            allowed_knowledge_bases={knowledge_base_id},
+            embedding_model_version="bge-m3-v1",
+            security_level=1,
+        )
+        is None
+    )
+
+
+def test_missing_security_level_is_treated_as_level_1() -> None:
+    tenant_id, knowledge_base_id = uuid4(), uuid4()
+    point = SimpleNamespace(payload=safe_payload(tenant_id, knowledge_base_id), score=0.8)
+    # A level-1 actor can read the legacy point (treated as level 1)...
+    assert (
+        map_safe_point(
+            point,
+            tenant_id=tenant_id,
+            allowed_knowledge_bases={knowledge_base_id},
+            embedding_model_version="bge-m3-v1",
+            security_level=1,
+        )
+        is not None
+    )
+    # ...but a level-0 (public) actor cannot.
+    assert (
+        map_safe_point(
+            point,
+            tenant_id=tenant_id,
+            allowed_knowledge_bases={knowledge_base_id},
+            embedding_model_version="bge-m3-v1",
+            security_level=0,
+        )
+        is None
+    )
+
+
+def test_admin_level_3_retrieves_everything() -> None:
+    tenant_id, knowledge_base_id = uuid4(), uuid4()
+    payload = safe_payload(tenant_id, knowledge_base_id)
+    payload["security_level"] = 3
+    point = SimpleNamespace(payload=payload, score=0.8)
+    assert (
+        map_safe_point(
+            point,
+            tenant_id=tenant_id,
+            allowed_knowledge_bases={knowledge_base_id},
+            embedding_model_version="bge-m3-v1",
+            security_level=3,
+        )
+        is not None
+    )
 
 
 @pytest.mark.asyncio

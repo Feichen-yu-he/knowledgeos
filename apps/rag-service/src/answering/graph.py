@@ -139,6 +139,7 @@ def build_answers_graph(
                 tenant_id=request.actor.tenant_id,
                 knowledge_base_ids=request.knowledge_base_ids,
                 query=request.query,
+                security_level=request.actor.security_level,
             )
         )
         vector_execution, keyword_execution = await asyncio.gather(

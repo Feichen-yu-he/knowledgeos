@@ -34,12 +34,26 @@ def test_filter_has_non_optional_tenant_scope_ready_and_embedding_version() -> N
         tenant_id=tenant_id,
         knowledge_base_ids=knowledge_base_ids,
         embedding_model_version="bge-m3-v1",
+        security_level=2,
     )
     conditions = {condition.key: condition.match for condition in filter_.must}
     assert str(conditions["tenant_id"].value) == str(tenant_id)
     assert set(conditions["knowledge_base_id"].any) == {str(value) for value in knowledge_base_ids}
     assert conditions["document_status"].value == "ready"
     assert conditions["embedding_model_version"].value == "bge-m3-v1"
+
+
+def test_filter_excludes_documents_above_security_level() -> None:
+    filter_ = build_retrieval_filter(
+        tenant_id=uuid4(),
+        knowledge_base_ids=[uuid4()],
+        embedding_model_version="bge-m3-v1",
+        security_level=1,
+    )
+    assert len(filter_.must_not) == 1
+    condition = filter_.must_not[0]
+    assert condition.key == "security_level"
+    assert condition.range.gt == 1
 
 
 @pytest.mark.asyncio
@@ -83,5 +97,6 @@ async def test_search_targets_the_configured_alias() -> None:
         tenant_id=uuid4(),
         knowledge_base_ids=[uuid4()],
         limit=8,
+        security_level=1,
     )
     assert client.last_collection == "knowledgeos-bge-m3-current"

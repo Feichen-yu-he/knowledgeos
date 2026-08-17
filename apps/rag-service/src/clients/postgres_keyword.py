@@ -32,6 +32,7 @@ WHERE c.tenant_id = $1
   AND d.knowledge_base_id = ANY($2::uuid[])
   AND d.status = 'ready'       -- 'ready' implies the document is not deleted
   AND d.is_current
+  AND d.security_level <= $5
   AND c.search_vector IS NOT NULL
   AND c.search_vector @@ to_tsquery('simple', $3)
 ORDER BY rank DESC, c.ordinal ASC
@@ -60,6 +61,7 @@ WHERE c.tenant_id = $1
   AND d.knowledge_base_id = ANY($5::uuid[])
   AND d.status = 'ready'
   AND d.is_current
+  AND d.security_level <= $6
 LIMIT 1
 """
 
@@ -116,6 +118,7 @@ class KeywordDatabaseClient:
         knowledge_base_ids: list[UUID],
         tsquery_text: str,
         limit: int,
+        security_level: int,
     ) -> list[Candidate]:
         """Run the filtered FTS query and fail closed on malformed rows."""
         pool = self._pool
@@ -128,6 +131,7 @@ class KeywordDatabaseClient:
                 [str(knowledge_base_id) for knowledge_base_id in knowledge_base_ids],
                 tsquery_text,
                 limit,
+                security_level,
             )
         except Exception as error:
             raise RetrievalError("keyword_failed", "PostgreSQL keyword search failed") from error
@@ -150,12 +154,13 @@ class KeywordDatabaseClient:
         document_id: UUID,
         chunk_id: UUID,
         document_version: int,
+        security_level: int,
     ) -> Candidate | None:
         """Re-validate one historical evidence reference against current facts.
 
         Returns the chunk only when its document is still ready, current, in the
-        authorized scope, in the same tenant, and on the same version; otherwise
-        the stale reference is dropped.
+        authorized scope, in the same tenant, on the same version, and at or below
+        the actor's security level; otherwise the stale reference is dropped.
         """
         pool = self._pool
         if pool is None:
@@ -168,6 +173,7 @@ class KeywordDatabaseClient:
                 document_id,
                 document_version,
                 [str(knowledge_base_id) for knowledge_base_id in allowed_knowledge_bases],
+                security_level,
             )
         except Exception as error:
             raise RetrievalError(

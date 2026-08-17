@@ -22,6 +22,7 @@ class KeywordFetcher(Protocol):
         knowledge_base_ids: list[UUID],
         tsquery_text: str,
         limit: int,
+        security_level: int,
     ) -> list[Candidate]: ...
 
     async def fetch_referenced_chunk(
@@ -32,6 +33,7 @@ class KeywordFetcher(Protocol):
         document_id: UUID,
         chunk_id: UUID,
         document_version: int,
+        security_level: int,
     ) -> Candidate | None: ...
 
 
@@ -66,6 +68,7 @@ class KeywordRetrievalService:
         tenant_id: UUID,
         knowledge_base_ids: list[UUID],
         query: str,
+        security_level: int,
     ) -> KeywordExecution:
         started = perf_counter()
         if not knowledge_base_ids:
@@ -87,6 +90,7 @@ class KeywordRetrievalService:
             knowledge_base_ids=knowledge_base_ids,
             tsquery_text=tsquery_text,
             limit=self.settings.keyword_retrieval_top_k,
+            security_level=security_level,
         )
         return KeywordExecution(
             candidates=candidates,
@@ -100,12 +104,13 @@ class KeywordRetrievalService:
         tenant_id: UUID,
         knowledge_base_ids: list[UUID],
         references: list[tuple[UUID, UUID, int]],
+        security_level: int,
     ) -> list[Evidence]:
         """Re-validate historical references against current tenant/scope/ready/is_current facts.
 
-        Stale references (document deleted, not ready, superseded version, or moved
-        out of scope) are silently dropped; only surviving chunks may enter the
-        Context as history evidence.
+        Stale references (document deleted, not ready, superseded version, moved
+        out of scope, or above the actor's security level) are silently dropped;
+        only surviving chunks may enter the Context as history evidence.
         """
         if not self.enabled or not references:
             return []
@@ -119,6 +124,7 @@ class KeywordRetrievalService:
                 document_id=document_id,
                 chunk_id=chunk_id,
                 document_version=document_version,
+                security_level=security_level,
             )
             if candidate is None:
                 continue

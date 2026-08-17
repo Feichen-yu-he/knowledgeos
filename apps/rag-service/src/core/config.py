@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     context_history_max_evidence: int = Field(default=3, ge=0, le=8)
     prompt_version: str = "v1"
     rag_pipeline_version: str = "v1"
-    retrieval_config_version: str = "v4"
+    retrieval_config_version: str = "v5"
     llm_provider: str = "deepseek"
     llm_base_url: str = "https://api.deepseek.com"
     llm_api_key: SecretStr = SecretStr("")

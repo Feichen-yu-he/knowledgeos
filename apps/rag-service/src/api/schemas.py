@@ -12,6 +12,7 @@ class Actor(BaseModel):
     user_id: UUID
     tenant_id: UUID
     role_codes: list[str] = Field(default_factory=list)
+    security_level: int = Field(default=1, ge=0, le=3)
 
 
 class RetrievalRequest(BaseModel):

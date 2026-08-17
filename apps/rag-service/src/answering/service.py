@@ -96,6 +96,7 @@ class AnswersService:
             tenant_id=request.actor.tenant_id,
             knowledge_base_ids=request.knowledge_base_ids,
             references=references,
+            security_level=request.actor.security_level,
         )
 
     async def run(self, request: AnswersStreamRequest, emit: EventEmitter) -> RunSummary:

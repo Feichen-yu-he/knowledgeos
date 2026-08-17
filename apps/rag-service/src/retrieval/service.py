@@ -30,6 +30,7 @@ class VectorSearcher(Protocol):
         tenant_id: UUID,
         knowledge_base_ids: list[UUID],
         limit: int,
+        security_level: int,
     ) -> tuple[list[Any], float]: ...
 
 
@@ -77,6 +78,7 @@ class VectorRetrievalService:
             tenant_id=request.actor.tenant_id,
             knowledge_base_ids=request.knowledge_base_ids,
             limit=request.top_k,
+            security_level=request.actor.security_level,
         )
         allowed_knowledge_bases = set(request.knowledge_base_ids)
         results: list[EvidenceChunk] = []
@@ -87,6 +89,7 @@ class VectorRetrievalService:
                 tenant_id=request.actor.tenant_id,
                 allowed_knowledge_bases=allowed_knowledge_bases,
                 embedding_model_version=self.settings.embedding_model_version,
+                security_level=request.actor.security_level,
             )
             if evidence is None:
                 continue
@@ -111,8 +114,13 @@ def map_safe_point(
     tenant_id: UUID,
     allowed_knowledge_bases: set[UUID],
     embedding_model_version: str,
+    security_level: int,
 ) -> EvidenceChunk | None:
-    """Fail closed on malformed, stale, or cross-boundary Qdrant payloads."""
+    """Fail closed on malformed, stale, or cross-boundary Qdrant payloads.
+
+    A payload with no ``security_level`` is a legacy point and is treated as
+    level 1 (internal); a point whose level exceeds the actor's is dropped.
+    """
     payload = getattr(point, "payload", None)
     if not isinstance(payload, Mapping):
         return None
@@ -138,6 +146,8 @@ def map_safe_point(
         score = float(point.score)
         if not math.isfinite(score):
             return None
+        raw_security = payload.get("security_level")
+        effective_security = 1 if raw_security is None else int(raw_security)
         evidence = EvidenceChunk(
             chunk_id=UUID(str(payload["chunk_id"])),
             document_id=UUID(str(payload["document_id"])),
@@ -161,6 +171,7 @@ def map_safe_point(
         or knowledge_base_id not in allowed_knowledge_bases
         or payload["document_status"] != "ready"
         or evidence.embedding_model_version != embedding_model_version
+        or effective_security > security_level
     ):
         return None
     return evidence

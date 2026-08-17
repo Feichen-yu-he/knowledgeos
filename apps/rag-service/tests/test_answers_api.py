@@ -61,7 +61,7 @@ def answers_body(ids: dict, **overrides: object) -> dict[str, object]:
         "knowledge_base_ids": [str(ids["knowledge_base"])],
         "query": "设备有哪些告警？",
         "history": [],
-        "retrieval_config_version": "v4",
+        "retrieval_config_version": "v5",
     }
     body.update(overrides)
     return body
