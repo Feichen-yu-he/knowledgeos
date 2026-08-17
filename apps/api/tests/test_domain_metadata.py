@@ -133,10 +133,14 @@ def test_document_chunk_metadata_constraints_and_indexes() -> None:
     assert {index.name for index in DocumentChunk.__table__.indexes} >= {
         "ix_document_chunks_tenant_document",
         "ix_document_chunks_document_ordinal",
+        "ix_document_chunks_parent_chunk_id",
     }
     document_foreign_keys = {
         constraint.name
         for constraint in DocumentChunk.__table__.constraints
         if isinstance(constraint, ForeignKeyConstraint)
     }
-    assert document_foreign_keys == {"fk_document_chunks_document_same_tenant"}
+    assert document_foreign_keys == {
+        "fk_document_chunks_document_same_tenant",
+        "fk_document_chunks_parent_same_tenant",
+    }

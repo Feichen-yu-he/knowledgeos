@@ -11,6 +11,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -118,6 +119,10 @@ class Document(Base):
     file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     # Sprint 0 stores a lowercase SHA-256 hexadecimal digest in this field.
     checksum: Mapped[str] = mapped_column(String(128), nullable=False)
+    # Third-stage data engineering: document-level quality score (0..1) and a
+    # SimHash fingerprint for semantic deduplication.
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_by_user_id: Mapped[UUID] = mapped_column(nullable=False)
     failure_reason: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

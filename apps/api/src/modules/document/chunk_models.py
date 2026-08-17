@@ -41,6 +41,14 @@ class DocumentChunk(Base):
             name="fk_document_chunks_document_same_tenant",
             ondelete="CASCADE",
         ),
+        # Parent-Child chunking: a child points at a parent chunk in the same
+        # tenant (the parent holds the larger structural unit).
+        ForeignKeyConstraint(
+            ["tenant_id", "parent_chunk_id"],
+            ["document_chunks.tenant_id", "document_chunks.id"],
+            name="fk_document_chunks_parent_same_tenant",
+            ondelete="SET NULL",
+        ),
         CheckConstraint("ordinal >= 0", name="ck_document_chunks_ordinal_nonnegative"),
         CheckConstraint(
             "page_number IS NULL OR page_number > 0",
@@ -61,6 +69,7 @@ class DocumentChunk(Base):
         Index("ix_document_chunks_tenant_document", "tenant_id", "document_id"),
         Index("ix_document_chunks_document_ordinal", "document_id", "ordinal"),
         Index("ix_document_chunks_search_vector", "search_vector", postgresql_using="gin"),
+        Index("ix_document_chunks_parent_chunk_id", "parent_chunk_id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -84,6 +93,8 @@ class DocumentChunk(Base):
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     char_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
     char_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_chunk_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    quality_score: Mapped[float | None] = mapped_column(nullable=True)
     metadata_json: Mapped[dict[str, object]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
