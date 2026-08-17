@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
-import { AuthGate, CurrentUserPanel } from "@/features/auth";
+import { AuthGate, CurrentUserPanel, useAuth } from "@/features/auth";
 import { navigationItems } from "@/lib/navigation";
 
 type AppShellProps = {
@@ -25,6 +25,9 @@ export function AppShell({ title, description, children }: AppShellProps) {
 
 function AuthenticatedAppShell({ title, description, children }: AppShellProps) {
   const pathname = usePathname();
+  const { session } = useAuth();
+  const isAdmin = session?.roles.includes("admin") ?? false;
+  const visibleItems = navigationItems.filter((item) => !item.adminOnly || isAdmin);
 
   return (
     <div className="min-h-screen bg-[#f5f7fa] lg:grid lg:grid-cols-[256px_1fr]">
@@ -38,7 +41,7 @@ function AuthenticatedAppShell({ title, description, children }: AppShellProps) 
         </Link>
 
         <nav aria-label="主导航" className="flex gap-1 overflow-x-auto lg:block lg:space-y-1">
-          {navigationItems.map((item) => {
+          {visibleItems.map((item) => {
             const active = pathname === item.href;
             return (
               <Link
