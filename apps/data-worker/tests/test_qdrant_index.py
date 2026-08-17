@@ -82,6 +82,7 @@ class Document:
     source_type: str = "upload"
     mime_type: str = "text/plain"
     object_key: str = "must-not-appear"
+    security_level: int = 2
 
 
 @dataclass
@@ -107,6 +108,7 @@ def test_payload_is_filter_complete_and_contains_no_storage_or_secret_fields() -
     payload = build_payload(document=Document(), chunk=Chunk())
     assert {"tenant_id", "knowledge_base_id", "document_id", "chunk_id"} <= payload.keys()
     assert payload["document_status"] == "ready"
+    assert payload["security_level"] == 2
     assert payload["embedding_model_version"] == "bge-m3-v1"
     encoded = str(payload).lower()
     assert "object_key" not in payload and "must-not-appear" not in encoded

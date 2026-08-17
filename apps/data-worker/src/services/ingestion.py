@@ -203,6 +203,7 @@ class IngestionService:
                     chunks=records,
                     fingerprint=fingerprint,
                     quality_score=quality_score,
+                    security_level=event.security_level,
                 )
             except Exception as error:
                 # Qdrant has no distributed transaction with PostgreSQL. Compensate and leave

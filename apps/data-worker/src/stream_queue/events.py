@@ -19,6 +19,7 @@ class IngestionEvent:
     job_type: str
     occurred_at: datetime
     trace_id: str
+    security_level: int = 1
 
 
 _FIELDS = {
@@ -31,13 +32,18 @@ _FIELDS = {
     "occurred_at",
     "trace_id",
 }
+_OPTIONAL_FIELDS = {"security_level"}
 _JOB_TYPES = {"ingest", "reprocess", "delete"}
 
 
 def parse_event(fields: dict[str, str]) -> IngestionEvent:
-    """Validate all v1 fields, including UUID and RFC3339 timestamp semantics."""
-    if set(fields) != _FIELDS:
-        raise EventValidationError("event fields do not exactly match ingestion-event v1")
+    """Validate all v1 fields, including UUID and RFC3339 timestamp semantics.
+
+    ``security_level`` is an optional integer rank (0..3) defaulting to 1.
+    """
+    keys = set(fields)
+    if not (_FIELDS <= keys <= (_FIELDS | _OPTIONAL_FIELDS)):
+        raise EventValidationError("event fields do not match ingestion-event v1")
     if fields["event_version"] != "1" or fields["event_type"] != "ingestion_job.queued":
         raise EventValidationError("unsupported event version or type")
     if fields["job_type"] not in _JOB_TYPES:
@@ -45,6 +51,12 @@ def parse_event(fields: dict[str, str]) -> IngestionEvent:
     trace_id = fields["trace_id"]
     if not trace_id or len(trace_id) > 255:
         raise EventValidationError("trace_id must contain 1 to 255 characters")
+    try:
+        security_level = int(fields.get("security_level", "1"))
+    except ValueError as error:
+        raise EventValidationError("security_level must be an integer") from error
+    if not 0 <= security_level <= 3:
+        raise EventValidationError("security_level must be between 0 and 3")
     try:
         occurred_at = datetime.fromisoformat(fields["occurred_at"].replace("Z", "+00:00"))
         event = IngestionEvent(
@@ -54,6 +66,7 @@ def parse_event(fields: dict[str, str]) -> IngestionEvent:
             job_type=fields["job_type"],
             occurred_at=occurred_at,
             trace_id=trace_id,
+            security_level=security_level,
         )
     except (KeyError, ValueError) as error:
         raise EventValidationError("event contains invalid UUID or RFC3339 timestamp") from error

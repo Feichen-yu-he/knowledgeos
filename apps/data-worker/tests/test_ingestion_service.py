@@ -448,3 +448,25 @@ async def test_success_path_persists_quality_and_fingerprint() -> None:
     await service.process(event(job_id, tenant_id, document_id))
     assert repository.succeed_kwargs["fingerprint"] is not None
     assert isinstance(repository.succeed_kwargs["quality_score"], float)
+    assert repository.succeed_kwargs["security_level"] == 1
+
+
+@pytest.mark.asyncio
+async def test_success_path_persists_security_level_from_event() -> None:
+    tenant_id, job_id, document_id = uuid4(), uuid4(), uuid4()
+    repository = RepositorySpy(
+        (Job(job_id, document_id, tenant_id), Document(document_id, tenant_id, uuid4()))
+    )
+    service = IngestionService(
+        repository=repository,
+        storage=Storage(),
+        embedder=Embedder(),
+        index=Index(),
+        settings=Settings(),
+    )
+    ev = event(job_id, tenant_id, document_id)
+    ev = IngestionEvent(
+        ev.job_id, ev.tenant_id, ev.document_id, ev.job_type, ev.occurred_at, ev.trace_id, 3
+    )
+    await service.process(ev)
+    assert repository.succeed_kwargs["security_level"] == 3

@@ -80,6 +80,7 @@ class DocumentRecord(Base):
     failure_reason: Mapped[str | None] = mapped_column(String(2000))
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    security_level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 class JobRecord(Base):
@@ -286,6 +287,7 @@ class Repository:
         chunks: list[ChunkRecord],
         fingerprint: str | None = None,
         quality_score: float | None = None,
+        security_level: int = 1,
     ) -> list[UUID]:
         """Persist chunks and promote a replacement only after its vectors are durable.
 
@@ -342,6 +344,7 @@ class Repository:
                     is_current=True,
                     fingerprint=fingerprint,
                     quality_score=quality_score,
+                    security_level=security_level,
                 )
             )
         return superseded_document_ids
