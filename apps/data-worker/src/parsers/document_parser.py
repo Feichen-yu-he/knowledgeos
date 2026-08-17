@@ -20,6 +20,10 @@ _XLSX_MIME_TYPES = {
     "application/vnd.ms-excel",
 }
 _CSV_MIME_TYPES = {"text/csv", "application/csv"}
+_PPTX_MIME_TYPES = {
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-powerpoint",
+}
 
 
 def parse_document(
@@ -37,6 +41,8 @@ def parse_document(
         return _parse_xlsx(content)
     if suffix == ".csv" or mime_type in _CSV_MIME_TYPES:
         return _parse_csv(content)
+    if suffix == ".pptx" or mime_type in _PPTX_MIME_TYPES:
+        return _parse_pptx(content)
     if mime_type == "text/markdown" or suffix in {".md", ".markdown"}:
         return _parse_markdown(content)
     if mime_type == "text/plain" or suffix == ".txt":
@@ -50,17 +56,75 @@ def _parse_pdf(content: bytes, ocr_engine: OcrEngine | None = None) -> ParsedDoc
     except (fitz.FileDataError, RuntimeError, ValueError) as error:
         raise ProcessingError("parse_failed", "PDF could not be parsed") from error
     try:
+        last_table_header: list[str] | None = None
         segments: list[ParsedSegment] = []
         for index, page in enumerate(pdf, start=1):
-            text = page.get_text("text").strip()
-            if not text and page.get_images():
-                text = _ocr_page(page, ocr_engine)
+            table = _detect_table(page)
+            if table is not None:
+                header = table[0]
+                if last_table_header is not None and _headers_equal(header, last_table_header):
+                    # Cross-page continuation: repeated header row, drop it.
+                    rows = [last_table_header] + table[1:]
+                else:
+                    rows = table
+                    last_table_header = header
+                text = _tabular_segment_text(rows)
+            else:
+                last_table_header = None  # a non-table page breaks cross-page continuation
+                text = page.get_text("text").strip()
+                if not text and page.get_images():
+                    text = _ocr_page(page, ocr_engine)
             segments.append(
                 ParsedSegment(text=text, title=None, section_path=[], page_number=index)
             )
     finally:
         pdf.close()
     return ParsedDocument(segments=segments)
+
+
+def _detect_table(page: fitz.Page) -> list[list[str]] | None:
+    """Detect a regular text-aligned table and return its rows, or None to fall back.
+
+    Uses word coordinates only: rows are grouped by baseline, and a table is only
+    reported when every row carries the same number of words on aligned columns.
+    Unreliable layouts (merged cells, multi-word cells) return None so the caller
+    falls back to plain text extraction.
+    """
+    words = page.get_text("words")
+    if len(words) < 4:
+        return None
+    lines = _group_words_by_y(words)
+    if len(lines) < 2:
+        return None
+    rows = [[word[4] for word in sorted(line, key=lambda word: word[0])] for line in lines]
+    if len({len(row) for row in rows}) != 1:
+        return None
+    if len(rows[0]) < 2:
+        return None
+    return rows
+
+
+def _group_words_by_y(words: list[tuple], tolerance: float = 3.0) -> list[list[tuple]]:
+    ordered = sorted(words, key=lambda word: word[1])
+    lines: list[list[tuple]] = []
+    current: list[tuple] = []
+    current_y: float | None = None
+    for word in ordered:
+        y = word[1]
+        if current_y is None or abs(y - current_y) <= tolerance:
+            current.append(word)
+            current_y = y if current_y is None else current_y
+        else:
+            lines.append(current)
+            current = [word]
+            current_y = y
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _headers_equal(left: list[str], right: list[str]) -> bool:
+    return [cell.strip() for cell in left] == [cell.strip() for cell in right]
 
 
 def _ocr_page(page: fitz.Page, ocr_engine: OcrEngine | None) -> str:
@@ -168,6 +232,64 @@ def _parse_csv(content: bytes) -> ParsedDocument:
     if not segment_text:
         raise ProcessingError("unsupported_or_empty_content", "CSV contains no usable text")
     return ParsedDocument(segments=[ParsedSegment(segment_text, None, [])])
+
+
+def _parse_pptx(content: bytes) -> ParsedDocument:
+    try:
+        from pptx import Presentation
+    except ImportError as error:
+        raise ProcessingError(
+            "parse_failed", "python-pptx is unavailable for PPTX parsing"
+        ) from error
+    try:
+        presentation = Presentation(io.BytesIO(content))
+    except Exception as error:
+        raise ProcessingError("parse_failed", "PPTX could not be parsed") from error
+    segments: list[ParsedSegment] = []
+    for index, slide in enumerate(presentation.slides, start=1):
+        title = _slide_title(slide)
+        body = _slide_body(slide, title)
+        notes = _slide_notes(slide)
+        parts = [part for part in (title, body, f"备注: {notes}" if notes else "") if part]
+        text = "\n".join(parts).strip()
+        if not text:
+            continue  # skip empty slides
+        segments.append(
+            ParsedSegment(
+                text=text,
+                title=title or None,
+                section_path=[title] if title else [],
+                page_number=index,
+            )
+        )
+    if not segments:
+        raise ProcessingError("unsupported_or_empty_content", "PPTX contains no usable text")
+    return ParsedDocument(segments=segments)
+
+
+def _slide_title(slide: object) -> str:
+    title = slide.shapes.title  # type: ignore[attr-defined]
+    if title is not None and title.has_text_frame:
+        return title.text_frame.text.strip()
+    return ""
+
+
+def _slide_body(slide: object, title: str) -> str:
+    parts: list[str] = []
+    for shape in slide.shapes:  # type: ignore[attr-defined]
+        if not shape.has_text_frame:
+            continue
+        text = shape.text_frame.text.strip()
+        if not text or text == title:
+            continue
+        parts.append(text)
+    return "\n".join(parts)
+
+
+def _slide_notes(slide: object) -> str:
+    if not slide.has_notes_slide:  # type: ignore[attr-defined]
+        return ""
+    return slide.notes_slide.notes_text_frame.text.strip()  # type: ignore[attr-defined]
 
 
 def _normalize_row(row: tuple[object, ...] | list[object]) -> list[str]:

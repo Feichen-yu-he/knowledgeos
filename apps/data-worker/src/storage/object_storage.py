@@ -42,3 +42,13 @@ class ObjectStorage:
             raise ProcessingError(
                 "download_failed", "Unable to download document object"
             ) from error
+
+    async def list_objects(self, prefix: str) -> list[tuple[str, str]]:
+        """List ``(object_key, etag)`` pairs under a prefix for drift detection."""
+        try:
+            response = await asyncio.to_thread(
+                self.client.list_objects_v2, Bucket=self.bucket, Prefix=prefix
+            )
+        except (BotoCoreError, ClientError) as error:
+            raise ProcessingError("list_failed", "Unable to list object storage") from error
+        return [(obj["Key"], obj["ETag"].strip('"')) for obj in response.get("Contents", [])]
