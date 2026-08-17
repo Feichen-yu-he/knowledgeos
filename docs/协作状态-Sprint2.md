@@ -36,7 +36,7 @@
 | P0-6 质量看板 | 数据规模/处理/质量/检索指标页面 | B（API）+ C（页面） |
 | P1-1 PPT 解析 | 幻灯片标题/正文/备注提取 | D |
 | P1-2 表格增强 | 复杂/跨页表格结构化 + NL 摘要 | D |
-| P1-3 权限 Metadata | department/security_level 字段 + 检索前权限过滤 | **单独立项**（迁移 + B/D/A + 契约） |
+| P1-3 权限 Metadata | security_level 字段 + 检索前过滤（department 留后续） | **已完成**：迁移 0008（documents/users.security_level 0-3）+ 契约 rag-answers-stream v2 + ingestion-job-event v2 + B（上传/actor）+ D（payload）+ A（检索过滤 must_not + 二次校验，v5） |
 | P1-4 定期同步 | 文件系统日级同步 + 增量重处理 | D |
 | P1-5 双 Collection 重建 | Embedding 升级离线重建 + 别名切换 + 回滚 | D |
 
