@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     Float,
@@ -72,6 +73,10 @@ class Document(Base):
             name="ck_documents_security_level_range",
         ),
         CheckConstraint(
+            "effective_date IS NULL OR expiry_date IS NULL OR expiry_date >= effective_date",
+            name="ck_documents_expiry_after_effective",
+        ),
+        CheckConstraint(
             "(status = 'deleted' AND deleted_at IS NOT NULL) "
             "OR (status <> 'deleted' AND deleted_at IS NULL)",
             name="ck_documents_soft_delete_consistency",
@@ -130,6 +135,10 @@ class Document(Base):
     # P1-3 document-level security rank (0=public..3=restricted); users may
     # retrieve documents whose level is at or below their own.
     security_level: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    # P2-1 governance metadata: responsible party and the authoritative period.
+    owner: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_by_user_id: Mapped[UUID] = mapped_column(nullable=False)
     failure_reason: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
