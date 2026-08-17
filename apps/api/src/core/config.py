@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     rag_stream_timeout_seconds: float = Field(default=300, gt=0, le=600)
     # Fixed server-side retrieval configuration version sent to the internal
     # answers:stream endpoint; the RAG service rejects unknown versions.
-    rag_retrieval_config_version: str = Field(default="v3", min_length=1, max_length=64)
+    rag_retrieval_config_version: str = Field(default="v4", min_length=1, max_length=64)
     # The RAG service's pipeline version (RAG_PIPELINE_VERSION), recorded verbatim
     # on rag_runs. Distinct from retrieval_config_version (retrieval parameters).
     rag_pipeline_version: str = Field(default="v1", min_length=1, max_length=64)

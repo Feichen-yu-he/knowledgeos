@@ -1,0 +1,232 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "KnowledgeOS Quality Dashboard API",
+    "description": "Read-only, admin-only operational view over a tenant's data-engineering facts: data scale (document/chunk counts and source-type distribution), quality-score distribution, and processing outcomes (failed documents and deduplication hits). The endpoint is scoped to the authenticated tenant administrator's own tenant and never crosses the tenant boundary.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8000",
+      "description": "Local compose API"
+    }
+  ],
+  "paths": {
+    "/api/v1/admin/quality-dashboard": {
+      "get": {
+        "summary": "Get the tenant's data-engineering quality dashboard",
+        "description": "Returns aggregate metrics over the caller's own tenant. Document and chunk counts exclude soft-deleted documents; quality metrics are computed over non-deleted documents that have a quality score; the failed-document count is documents currently in `failed` status; the duplicate count is the number of distinct documents rejected as near-duplicates (SimHash) during ingestion.",
+        "operationId": "getQualityDashboard",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Quality dashboard metrics for the current tenant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityDashboard"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated user is not a tenant administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "knowledgeos_access_token"
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Authentication required or the session expired.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          }
+        }
+      },
+      "QualityDashboard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "data_scale",
+          "quality",
+          "processing"
+        ],
+        "properties": {
+          "data_scale": {
+            "$ref": "#/components/schemas/DataScaleMetrics"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/QualityMetrics"
+          },
+          "processing": {
+            "$ref": "#/components/schemas/ProcessingMetrics"
+          }
+        }
+      },
+      "DataScaleMetrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "document_count",
+          "chunk_count",
+          "source_type_counts"
+        ],
+        "properties": {
+          "document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Non-deleted documents (all versions)."
+          },
+          "chunk_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Chunks belonging to non-deleted documents."
+          },
+          "source_type_counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Non-deleted document count keyed by source type (e.g. upload, connector). Absent keys have zero documents."
+          }
+        }
+      },
+      "QualityMetrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scored_document_count",
+          "mean_score",
+          "buckets",
+          "low_quality_document_count"
+        ],
+        "properties": {
+          "scored_document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Non-deleted documents that have a quality score."
+          },
+          "mean_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Mean quality score over scored documents; null when none are scored."
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QualityBucket"
+            },
+            "description": "Fixed four-bucket histogram over the score range [0, 1]."
+          },
+          "low_quality_document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Non-deleted documents whose score is below 0.5."
+          }
+        }
+      },
+      "QualityBucket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "lower_bound",
+          "upper_bound",
+          "count"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Human-readable bucket label, e.g. 0.25-0.50."
+          },
+          "lower_bound": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "upper_bound": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ProcessingMetrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "failed_document_count",
+          "duplicate_document_count"
+        ],
+        "properties": {
+          "failed_document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Non-deleted documents currently in failed status."
+          },
+          "duplicate_document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Distinct documents rejected as near-duplicates (SimHash) during ingestion."
+          }
+        }
+      }
+    }
+  }
+}
