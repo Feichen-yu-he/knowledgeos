@@ -39,6 +39,9 @@
 | P1-3 权限 Metadata | security_level 字段 + 检索前过滤（department 留后续） | **已完成**：迁移 0008（documents/users.security_level 0-3）+ 契约 rag-answers-stream v2 + ingestion-job-event v2 + B（上传/actor）+ D（payload）+ A（检索过滤 must_not + 二次校验，v5） |
 | P1-4 定期同步 | 文件系统日级同步 + 增量重处理 | D |
 | P1-5 双 Collection 重建 | Embedding 升级离线重建 + 别名切换 + 回滚 | D |
+| P2-1 治理 Metadata | owner/effective_date/expiry_date 落库 + 展示 | 主控（迁移 0009）+ B |
+| P2-2 Git Connector | Git 仓库拉取 → 复用 ingestion 链路 | D |
+| P2-3 数据血缘 | 回答→citation→chunk→document 追溯链只读接口 | B |
 
 ## 4. 待决策区
 
