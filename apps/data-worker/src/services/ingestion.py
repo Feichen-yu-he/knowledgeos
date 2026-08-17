@@ -11,6 +11,8 @@ from embedding.bge_m3 import BgeM3Embedder
 from indexing.qdrant_index import QdrantIndex
 from parsers.document_parser import PARSER_VERSION, parse_document
 from processing.chunking import CHUNKER_VERSION, clean_and_chunk
+from processing.quality import score_quality
+from processing.simhash import compute_simhash, encode_fingerprint
 from repositories.database import (
     ChunkRecord,
     DocumentStatus,
@@ -110,23 +112,55 @@ class IngestionService:
             parsed = parse_document(
                 content=content, mime_type=document.mime_type, filename=document.original_filename
             )
+            await self.repository.progress(event.job_id, "deduplicating", 45)
+            fingerprint = encode_fingerprint(
+                compute_simhash("\n".join(segment.text for segment in parsed.segments))
+            )
+            duplicates = await self.repository.find_near_duplicates(
+                tenant_id=document.tenant_id,
+                knowledge_base_id=document.knowledge_base_id,
+                exclude_document_id=document.id,
+                exclude_document_family_id=document.document_family_id,
+                fingerprint=fingerprint,
+                threshold=self.settings.dedup_threshold,
+            )
+            if duplicates:
+                logger.info(
+                    "duplicate_document_detected job_id=%s duplicate_of=%s",
+                    event.job_id,
+                    duplicates[0],
+                )
+                await self.repository.fail(
+                    job_id=event.job_id,
+                    document_id=document.id,
+                    code="duplicate_document",
+                    message="Document is a near-duplicate of an existing document",
+                )
+                return ProcessingDisposition.ACK
+            quality_score = score_quality(parsed)
             await self.repository.progress(event.job_id, "chunking", 65)
             chunks = clean_and_chunk(
                 parsed,
                 target_size=self.settings.chunk_target_size,
                 overlap=self.settings.chunk_overlap,
             )
+            id_by_ordinal = {chunk.ordinal: uuid4() for chunk in chunks}
             records = [
                 ChunkRecord(
                     # SQLAlchemy column defaults run at INSERT time. Generate the ID now so the
                     # PostgreSQL primary key, Qdrant Point ID, and payload.chunk_id are identical.
-                    id=uuid4(),
+                    id=id_by_ordinal[chunk.ordinal],
                     tenant_id=document.tenant_id,
                     document_id=document.id,
                     ordinal=chunk.ordinal,
                     content=chunk.content,
                     content_hash=chunk.content_hash,
                     search_text=chunk.search_text,
+                    parent_chunk_id=(
+                        id_by_ordinal[chunk.parent_ordinal]
+                        if chunk.parent_ordinal is not None
+                        else None
+                    ),
                     title=chunk.title,
                     section_path=chunk.section_path or None,
                     page_number=chunk.page_number,
@@ -146,20 +180,29 @@ class IngestionService:
                 )
                 for chunk in chunks
             ]
+            # Parent chunks are context-expansion units stored in PostgreSQL only; the
+            # precise retrieval units (children and self-contained chunks) are vector-indexed.
+            retrieval_records = [
+                record for record, chunk in zip(records, chunks, strict=True) if not chunk.is_parent
+            ]
             await self.repository.progress(event.job_id, "embedding", 70)
-            vectors = self.embedder.embed([chunk.content for chunk in records])
+            vectors = self.embedder.embed([record.content for record in retrieval_records])
             await self.repository.progress(event.job_id, "indexing", 85)
-            point_ids = [chunk.id for chunk in records]
+            point_ids = [record.id for record in retrieval_records]
             try:
                 await self.index.replace_document(
-                    document=document, chunks=records, vectors=vectors
+                    document=document, chunks=retrieval_records, vectors=vectors
                 )
             except ProcessingError:
                 await self.index.delete_point_ids(point_ids)
                 raise
             try:
                 superseded_document_ids = await self.repository.succeed(
-                    job_id=event.job_id, document_id=document.id, chunks=records
+                    job_id=event.job_id,
+                    document_id=document.id,
+                    chunks=records,
+                    fingerprint=fingerprint,
+                    quality_score=quality_score,
                 )
             except Exception as error:
                 # Qdrant has no distributed transaction with PostgreSQL. Compensate and leave

@@ -1,7 +1,8 @@
-"""Text-only parsers for the four Sprint 0 document formats."""
+"""Parsers for structured documents: PDF, DOCX, Markdown, plain text, XLSX, CSV."""
 
 from __future__ import annotations
 
+import csv
 import io
 from pathlib import Path
 
@@ -10,19 +11,32 @@ from docx import Document as DocxDocument
 
 from core.errors import ProcessingError
 from parsers.models import ParsedDocument, ParsedSegment
+from parsers.ocr import OcrEngine
 
-PARSER_VERSION = "sprint0-text-v1"
+PARSER_VERSION = "sprint2-data-v1"
+
+_XLSX_MIME_TYPES = {
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+}
+_CSV_MIME_TYPES = {"text/csv", "application/csv"}
 
 
-def parse_document(*, content: bytes, mime_type: str, filename: str) -> ParsedDocument:
+def parse_document(
+    *, content: bytes, mime_type: str, filename: str, ocr_engine: OcrEngine | None = None
+) -> ParsedDocument:
     suffix = Path(filename).suffix.lower()
     if mime_type == "application/pdf" or suffix == ".pdf":
-        return _parse_pdf(content)
+        return _parse_pdf(content, ocr_engine)
     if (
         mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         or suffix == ".docx"
     ):
         return _parse_docx(content)
+    if suffix == ".xlsx" or mime_type in _XLSX_MIME_TYPES:
+        return _parse_xlsx(content)
+    if suffix == ".csv" or mime_type in _CSV_MIME_TYPES:
+        return _parse_csv(content)
     if mime_type == "text/markdown" or suffix in {".md", ".markdown"}:
         return _parse_markdown(content)
     if mime_type == "text/plain" or suffix == ".txt":
@@ -30,19 +44,36 @@ def parse_document(*, content: bytes, mime_type: str, filename: str) -> ParsedDo
     raise ProcessingError("unsupported_format", "Document format is not supported")
 
 
-def _parse_pdf(content: bytes) -> ParsedDocument:
+def _parse_pdf(content: bytes, ocr_engine: OcrEngine | None = None) -> ParsedDocument:
     try:
         pdf = fitz.open(stream=content, filetype="pdf")
-        segments = [
-            ParsedSegment(
-                text=page.get_text("text"), title=None, section_path=[], page_number=index
-            )
-            for index, page in enumerate(pdf, start=1)
-        ]
-        pdf.close()
     except (fitz.FileDataError, RuntimeError, ValueError) as error:
         raise ProcessingError("parse_failed", "PDF could not be parsed") from error
+    try:
+        segments: list[ParsedSegment] = []
+        for index, page in enumerate(pdf, start=1):
+            text = page.get_text("text").strip()
+            if not text and page.get_images():
+                text = _ocr_page(page, ocr_engine)
+            segments.append(
+                ParsedSegment(text=text, title=None, section_path=[], page_number=index)
+            )
+    finally:
+        pdf.close()
     return ParsedDocument(segments=segments)
+
+
+def _ocr_page(page: fitz.Page, ocr_engine: OcrEngine | None) -> str:
+    if ocr_engine is None:
+        raise ProcessingError(
+            "ocr_unavailable", "Scanned PDF page requires OCR but no engine is configured"
+        )
+    try:
+        pixmap = page.get_pixmap(dpi=200)
+        image_bytes = pixmap.tobytes("png")
+    except Exception as error:
+        raise ProcessingError("ocr_failed", "Could not rasterize PDF page for OCR") from error
+    return ocr_engine.recognize(image_bytes)
 
 
 def _parse_docx(content: bytes) -> ParsedDocument:
@@ -102,6 +133,75 @@ def _parse_markdown(content: bytes) -> ParsedDocument:
 
 def _parse_txt(content: bytes) -> ParsedDocument:
     return ParsedDocument(segments=[ParsedSegment(_decode_text(content), None, [])])
+
+
+def _parse_xlsx(content: bytes) -> ParsedDocument:
+    try:
+        from openpyxl import load_workbook
+    except ImportError as error:
+        raise ProcessingError("parse_failed", "openpyxl is unavailable for XLSX parsing") from error
+    try:
+        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    except Exception as error:
+        raise ProcessingError("parse_failed", "XLSX could not be parsed") from error
+    try:
+        segments: list[ParsedSegment] = []
+        for sheet_name in workbook.sheetnames:
+            rows = [_normalize_row(row) for row in workbook[sheet_name].iter_rows(values_only=True)]
+            text = _tabular_segment_text(rows)
+            if text:
+                segments.append(ParsedSegment(text, None, [sheet_name]))
+        if not segments:
+            raise ProcessingError("unsupported_or_empty_content", "XLSX contains no usable text")
+        return ParsedDocument(segments=segments)
+    finally:
+        workbook.close()
+
+
+def _parse_csv(content: bytes) -> ParsedDocument:
+    text = _decode_text(content)
+    try:
+        rows = [_normalize_row(row) for row in csv.reader(io.StringIO(text))]
+    except csv.Error as error:
+        raise ProcessingError("parse_failed", "CSV could not be parsed") from error
+    segment_text = _tabular_segment_text(rows)
+    if not segment_text:
+        raise ProcessingError("unsupported_or_empty_content", "CSV contains no usable text")
+    return ParsedDocument(segments=[ParsedSegment(segment_text, None, [])])
+
+
+def _normalize_row(row: tuple[object, ...] | list[object]) -> list[str]:
+    return [_cell_text(cell) for cell in row]
+
+
+def _cell_text(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _tabular_segment_text(rows: list[list[str]]) -> str:
+    """Turn header + data rows into searchable ``header: value`` units.
+
+    The header row names each column; every data row becomes one line of
+    ``header: value`` pairs so the column correspondence is never lost.
+    """
+    if not rows:
+        return ""
+    header = rows[0]
+    lines: list[str] = []
+    for row in rows[1:]:
+        cells: list[str] = []
+        for index, value in enumerate(row):
+            if not value:
+                continue
+            name = header[index] if index < len(header) and header[index] else f"列{index + 1}"
+            cells.append(f"{name}: {value}")
+        if cells:
+            lines.append("；".join(cells))
+    return "\n".join(lines)
 
 
 def _decode_text(content: bytes) -> str:

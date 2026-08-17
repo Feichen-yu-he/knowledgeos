@@ -6,10 +6,24 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, DateTime, Enum, Integer, String, Text, delete, or_, select, update
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    Float,
+    Integer,
+    String,
+    Text,
+    delete,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from processing.simhash import decode_fingerprint, hamming_distance
 
 
 def _enum_values(enum_class: type[StrEnum]) -> list[str]:
@@ -64,6 +78,8 @@ class DocumentRecord(Base):
     source_type: Mapped[str] = mapped_column(String(32), nullable=False)
     checksum: Mapped[str] = mapped_column(String(128), nullable=False)
     failure_reason: Mapped[str | None] = mapped_column(String(2000))
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class JobRecord(Base):
@@ -100,6 +116,8 @@ class ChunkRecord(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     search_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_chunk_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     title: Mapped[str | None] = mapped_column(String(512))
     section_path: Mapped[list[str] | None] = mapped_column(JSONB)
     page_number: Mapped[int | None] = mapped_column(Integer)
@@ -125,6 +143,41 @@ class Repository:
             if not document or document.tenant_id != tenant_id:
                 return None
             return job, document
+
+    async def find_near_duplicates(
+        self,
+        *,
+        tenant_id: UUID,
+        knowledge_base_id: UUID,
+        exclude_document_id: UUID,
+        exclude_document_family_id: UUID,
+        fingerprint: str,
+        threshold: int,
+    ) -> list[UUID]:
+        """Return ready, current documents whose SimHash is within ``threshold`` bits.
+
+        Same-family documents are excluded so a version replacement is never blocked as
+        a duplicate; non-current documents are excluded so superseded versions never win.
+        """
+        candidate = decode_fingerprint(fingerprint)
+        async with self.session_factory() as session:
+            rows = await session.execute(
+                select(DocumentRecord.id, DocumentRecord.fingerprint).where(
+                    DocumentRecord.tenant_id == tenant_id,
+                    DocumentRecord.knowledge_base_id == knowledge_base_id,
+                    DocumentRecord.id != exclude_document_id,
+                    DocumentRecord.document_family_id != exclude_document_family_id,
+                    DocumentRecord.status == DocumentStatus.READY,
+                    DocumentRecord.is_current.is_(True),
+                    DocumentRecord.fingerprint.is_not(None),
+                )
+            )
+            return [
+                document_id
+                for document_id, stored in rows
+                if stored is not None
+                and hamming_distance(candidate, decode_fingerprint(stored)) <= threshold
+            ]
 
     async def claim(self, job_id: UUID, *, preserve_document_status: bool = False) -> bool:
         """Atomically claim a queued job.
@@ -226,7 +279,13 @@ class Repository:
         return RunningRecoveryStatus.ACTIVE
 
     async def succeed(
-        self, *, job_id: UUID, document_id: UUID, chunks: list[ChunkRecord]
+        self,
+        *,
+        job_id: UUID,
+        document_id: UUID,
+        chunks: list[ChunkRecord],
+        fingerprint: str | None = None,
+        quality_score: float | None = None,
     ) -> list[UUID]:
         """Persist chunks and promote a replacement only after its vectors are durable.
 
@@ -277,7 +336,13 @@ class Repository:
             await session.execute(
                 update(DocumentRecord)
                 .where(DocumentRecord.id == document_id)
-                .values(status=DocumentStatus.READY, failure_reason=None, is_current=True)
+                .values(
+                    status=DocumentStatus.READY,
+                    failure_reason=None,
+                    is_current=True,
+                    fingerprint=fingerprint,
+                    quality_score=quality_score,
+                )
             )
         return superseded_document_ids
 

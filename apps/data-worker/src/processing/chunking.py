@@ -1,4 +1,10 @@
-"""Cleaning and structure-first character chunking."""
+"""Cleaning and structure-first character chunking with parent-child hierarchy.
+
+Parent-Child chunking (third stage) keeps two granularities: a **parent** chunk
+holds a complete structural unit (one cleaned segment), while **child** chunks
+are the precise retrieval units produced by splitting that segment.  A segment
+that already fits the target size is emitted once as a self-contained chunk.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +16,7 @@ from core.errors import ProcessingError
 from parsers.models import ParsedDocument, ParsedSegment
 from processing.tokenization import normalize_search_text
 
-CHUNKER_VERSION = "sprint0-structure-v1"
+CHUNKER_VERSION = "sprint2-parent-child-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,10 +30,18 @@ class Chunk:
     page_number: int | None
     char_start: int
     char_end: int
+    parent_ordinal: int | None
+    is_parent: bool
 
 
 def clean_and_chunk(document: ParsedDocument, *, target_size: int, overlap: int) -> list[Chunk]:
-    """Preserve segments when practical; split oversized ones on paragraph/sentence boundaries."""
+    """Produce parent (full structural unit) and child (precise retrieval unit) chunks.
+
+    A segment that fits in ``target_size`` is emitted once as a self-contained chunk
+    (``is_parent=False``, ``parent_ordinal=None``).  A larger segment becomes one parent
+    chunk holding the full cleaned text, followed by child chunks split from it, each
+    pointing at the parent via ``parent_ordinal``.
+    """
     cleaned = [_clean_segment(segment) for segment in document.segments]
     cleaned = [segment for segment in cleaned if segment.text]
     if not cleaned:
@@ -35,22 +49,71 @@ def clean_and_chunk(document: ParsedDocument, *, target_size: int, overlap: int)
     chunks: list[Chunk] = []
     cursor = 0
     for segment in cleaned:
-        for text in _split_segment(segment.text, target_size, overlap):
+        pieces = _split_segment(segment.text, target_size, overlap)
+        if len(pieces) == 1:
             chunks.append(
-                Chunk(
-                    ordinal=len(chunks),
-                    content=text,
-                    search_text=normalize_search_text(text),
-                    content_hash=hashlib.sha256(text.encode()).hexdigest(),
-                    title=segment.title,
-                    section_path=segment.section_path,
-                    page_number=segment.page_number,
-                    char_start=cursor,
-                    char_end=cursor + len(text),
+                _build_chunk(
+                    segment,
+                    pieces[0],
+                    len(chunks),
+                    None,
+                    False,
+                    cursor,
+                    cursor + len(pieces[0]),
                 )
             )
-            cursor += len(text)
+            cursor += len(pieces[0])
+        else:
+            parent_ordinal = len(chunks)
+            chunks.append(
+                _build_chunk(
+                    segment,
+                    segment.text,
+                    parent_ordinal,
+                    None,
+                    True,
+                    cursor,
+                    cursor + len(segment.text),
+                )
+            )
+            for piece in pieces:
+                chunks.append(
+                    _build_chunk(
+                        segment,
+                        piece,
+                        len(chunks),
+                        parent_ordinal,
+                        False,
+                        cursor,
+                        cursor + len(piece),
+                    )
+                )
+                cursor += len(piece)
     return chunks
+
+
+def _build_chunk(
+    segment: ParsedSegment,
+    text: str,
+    ordinal: int,
+    parent_ordinal: int | None,
+    is_parent: bool,
+    char_start: int,
+    char_end: int,
+) -> Chunk:
+    return Chunk(
+        ordinal=ordinal,
+        content=text,
+        search_text=normalize_search_text(text),
+        content_hash=hashlib.sha256(text.encode()).hexdigest(),
+        title=segment.title,
+        section_path=segment.section_path,
+        page_number=segment.page_number,
+        char_start=char_start,
+        char_end=char_end,
+        parent_ordinal=parent_ordinal,
+        is_parent=is_parent,
+    )
 
 
 def _clean_segment(segment: ParsedSegment) -> ParsedSegment:

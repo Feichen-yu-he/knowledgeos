@@ -32,6 +32,7 @@ class Document:
     original_filename: str = "doc.txt"
     checksum: str = "a" * 64
     version: int = 1
+    document_family_id: object = None
 
 
 class RepositorySpy:
@@ -45,9 +46,15 @@ class RepositorySpy:
         self.claim_options: list[dict[str, object]] = []
         self.succeeded_chunks: list[object] = []
         self.superseded_document_ids: list[object] = []
+        self.near_duplicates: list[object] = []
+        self.succeed_kwargs: dict[str, object] = {}
+        self.fail_kwargs: dict[str, object] = {}
 
     async def read_validated(self, **_: object) -> object:
         return self.loaded
+
+    async def find_near_duplicates(self, **_: object) -> list[object]:
+        return self.near_duplicates
 
     async def claim(self, _: object, **options: object) -> bool:
         self.claimed += 1
@@ -62,13 +69,15 @@ class RepositorySpy:
     async def progress(self, *_: object) -> None:
         return None
 
-    async def succeed(self, **_: object) -> list[object]:
+    async def succeed(self, **kwargs: object) -> list[object]:
         self.succeeded += 1
-        self.succeeded_chunks = list(_["chunks"])
+        self.succeed_kwargs = dict(kwargs)
+        self.succeeded_chunks = list(kwargs["chunks"])
         return self.superseded_document_ids
 
-    async def fail(self, **_: object) -> None:
+    async def fail(self, **kwargs: object) -> None:
         self.failed += 1
+        self.fail_kwargs = dict(kwargs)
 
     async def succeed_delete(self, **_: object) -> None:
         self.delete_succeeded += 1
@@ -401,3 +410,41 @@ async def test_postgres_finalization_failure_compensates_and_reraises() -> None:
     with pytest.raises(FinalizationError):
         await service.process(event(job_id, tenant_id, document_id))
     assert len(index.deleted) == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_document_is_marked_failed() -> None:
+    tenant_id, job_id, document_id = uuid4(), uuid4(), uuid4()
+    repository = RepositorySpy(
+        (Job(job_id, document_id, tenant_id), Document(document_id, tenant_id, uuid4()))
+    )
+    repository.near_duplicates = [uuid4()]
+    service = IngestionService(
+        repository=repository,
+        storage=Storage(),
+        embedder=Embedder(),
+        index=Index(),
+        settings=Settings(),
+    )
+    assert await service.process(event(job_id, tenant_id, document_id)) == ProcessingDisposition.ACK
+    assert repository.failed == 1
+    assert repository.succeeded == 0
+    assert repository.fail_kwargs["code"] == "duplicate_document"
+
+
+@pytest.mark.asyncio
+async def test_success_path_persists_quality_and_fingerprint() -> None:
+    tenant_id, job_id, document_id = uuid4(), uuid4(), uuid4()
+    repository = RepositorySpy(
+        (Job(job_id, document_id, tenant_id), Document(document_id, tenant_id, uuid4()))
+    )
+    service = IngestionService(
+        repository=repository,
+        storage=Storage(),
+        embedder=Embedder(),
+        index=Index(),
+        settings=Settings(),
+    )
+    await service.process(event(job_id, tenant_id, document_id))
+    assert repository.succeed_kwargs["fingerprint"] is not None
+    assert isinstance(repository.succeed_kwargs["quality_score"], float)

@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     document_processing_max_retries: int = Field(default=3, ge=0)
     chunk_target_size: int = Field(default=700, ge=500, le=800)
     chunk_overlap: int = Field(default=120, ge=80, le=150)
+    # SimHash near-duplicate Hamming-distance threshold (decision E4).
+    # Empirical: "one word changed" ≈ 5, "completely different" ≈ 37.
+    dedup_threshold: int = Field(default=5, ge=0, le=64)
     object_storage_endpoint_url: str = "http://localhost:9000"
     object_storage_access_key: SecretStr | None = None
     object_storage_secret_key: SecretStr | None = None
