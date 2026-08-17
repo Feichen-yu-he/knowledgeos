@@ -54,9 +54,9 @@
 | E5 | 质量看板指标范围 | 主控 | MVP：数据规模、解析失败率、质量分分布、检索指标；不做实时监控告警 | **已定**：B/C 窗口本轮实现最小闭环（文档/chunk/租户数、平均分、5 桶分布、解析失败、去重命中）；扩展指标（失败率/去重率/向量数/chunk 级质量/检索指标）留后续 |
 | E7 | P1-4 同步触发方式 | D 窗口 | sync 检测 vs 自动重处理三选一 | **已裁决：方案 ①**——sync 只检测+报告变更清单（SHA-256 三态），重处理人工走 API（个人项目无调度平台，最务实） |
 | E8 | P1-5 别名命名约定 | D 窗口 | 物理 collection v1/v2 + alias current；需 A 窗口 RAG 改用 alias 名 | **已完成**：A 窗口 `qdrant_collection_name` 默认 alias、validator 放宽；ensure_collection 复用（rag-service 无 create 逻辑）；主控建 alias + compose 五处改 alias。**运维提醒**：alias 切 v2 时 EMBEDDING_MODEL_VERSION 须同步改（payload filter 匹配），否则零召回 |
-| E9 | data-worker ensure_collection 与 alias 边界 | 主控 | data-worker 的 QdrantIndex.ensure_collection 用 alias 名：alias 存在时 `collection_exists`=True 安全；alias 缺失时会 `create_collection(alias)` 误建物理 collection 叫 current（而非真 alias） | **待 D 窗口评估**（建议：ensure_collection 解析 alias→物理名，或 alias 缺失时先建物理+alias） |
-| E10 | Git Connector 落库编排 | D 窗口 | GitConnector 产出 ParsedDocument，但「落库」未接（无 tenant_id/kb_id/object_key）。需：① git_import 命令加 --tenant-id/--knowledge-base-id；② source_object_id 存 chunk metadata_json（不新增列） | **已裁决**：让 D 窗口补 `git_import` 编排命令（source_object_id 存 metadata_json；tenant/kb 由命令参数指定）；git 依赖采纳 Dockerfile 加 git CLI |
-| E11 | 治理字段继承 + 血缘 fallback | B 窗口 | ① 版本上传治理字段（owner/effective/expiry）应跨版本继承；② 血缘对已删 chunk 需 fallback 到 chunk_content_snapshot | **已裁决**：两处都补——B 窗口补继承逻辑 + 血缘 fallback；文档 API 暂不纳入 contracts（Sprint 0 API，FastAPI 自动 OpenAPI 够用） |
+| E9 | data-worker ensure_collection 与 alias 边界 | 主控 | data-worker 的 QdrantIndex.ensure_collection 用 alias 名：alias 存在时 `collection_exists`=True 安全；alias 缺失时会 `create_collection(alias)` 误建物理 collection 叫 current（而非真 alias） | **已完成**：`_resolve_physical_name()` 解析 alias→物理名；alias 指向缺失则拒绝不误建 |
+| E10 | Git Connector 落库编排 | D 窗口 | GitConnector 产出 ParsedDocument，但「落库」未接（无 tenant_id/kb_id/object_key） | **已完成**：`git_import.py` CLI（--tenant-id/--kb-id），复用 ingestion 全链路，伪 object_key `git://<repo>/<path>`，source_object_id 存 metadata_json，幂等去重；Dockerfile 加 git CLI |
+| E11 | 治理字段继承 + 血缘 fallback | B 窗口 | ① 版本上传治理字段应跨版本继承；② 血缘对已删 chunk 需 fallback | **已完成**：create_document_version 未指定时从被替换版本继承；血缘 chunk/document 缺失 fallback 到 snapshot + `chunk_available=false` |
 | E6 | Parent-Child 存量回填方案 | D 窗口 | 存量扁平 chunk 无 parent_chunk_id；方案 A（补父级，现有 chunk_id 不变，citation 安全）/ B（彻底重建，成本高）/ C（不做） | **已完成（方案 A）**：`backfill_parent_chunks.py` content_hash 精确对齐（失败率 0%），286 父 chunk + 689 子有 parent；父 search_text=NULL 不进 keyword；端到端验证父级扩展对存量生效 |
 
 ## 5. 集成记录表
