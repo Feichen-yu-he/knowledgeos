@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.dependencies.auth import require_active_user
@@ -54,6 +54,7 @@ async def post_knowledge_base_document(
     object_storage: Annotated[ObjectStorageClient, Depends(get_object_storage_client)],
     ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
     file: Annotated[UploadFile, File(...)],
+    security_level: Annotated[int, Form(ge=0, le=3)] = 1,
 ) -> UploadedDocumentResponse:
     try:
         upload = await validate_upload(
@@ -68,6 +69,7 @@ async def post_knowledge_base_document(
             knowledge_base_id=knowledge_base_id,
             upload=upload,
             object_storage=object_storage,
+            security_level=security_level,
             ingestion_queue=ingestion_queue,
         )
     except KnowledgeBaseNotFoundError:
@@ -150,6 +152,7 @@ async def post_document_version(
     object_storage: Annotated[ObjectStorageClient, Depends(get_object_storage_client)],
     ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
     file: Annotated[UploadFile, File(...)],
+    security_level: Annotated[int, Form(ge=0, le=3)] = 1,
 ) -> UploadedDocumentResponse:
     try:
         upload = await validate_upload(
@@ -164,6 +167,7 @@ async def post_document_version(
             document_id=document_id,
             upload=upload,
             object_storage=object_storage,
+            security_level=security_level,
             ingestion_queue=ingestion_queue,
         )
     except (DocumentNotFoundError, KnowledgeBaseNotFoundError):

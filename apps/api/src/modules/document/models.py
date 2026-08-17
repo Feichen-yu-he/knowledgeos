@@ -129,9 +129,7 @@ class Document(Base):
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # P1-3 document-level security rank (0=public..3=restricted); users may
     # retrieve documents whose level is at or below their own.
-    security_level: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=text("1")
-    )
+    security_level: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     created_by_user_id: Mapped[UUID] = mapped_column(nullable=False)
     failure_reason: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

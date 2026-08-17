@@ -32,6 +32,7 @@ class _InternalActor(BaseModel):
     user_id: UUID
     tenant_id: UUID
     role_codes: list[str]
+    security_level: int = Field(ge=0, le=3, default=1)
 
 
 class _InternalRetrievalRequest(BaseModel):
@@ -255,6 +256,7 @@ class RagServiceClient:
         actor_user_id: UUID,
         actor_tenant_id: UUID,
         actor_role_codes: tuple[str, ...],
+        actor_security_level: int,
         knowledge_base_ids: list[UUID],
         query: str,
         history: list[InternalHistoryMessage],
@@ -267,6 +269,7 @@ class RagServiceClient:
                 user_id=actor_user_id,
                 tenant_id=actor_tenant_id,
                 role_codes=list(actor_role_codes),
+                security_level=actor_security_level,
             ),
             knowledge_base_ids=knowledge_base_ids,
             query=query,

@@ -161,6 +161,7 @@ async def post_message_stream(
         tenant_id=current_user.auth.tenant_id,
         user_id=current_user.auth.user_id,
         role_codes=current_user.auth.role_codes,
+        security_level=_resolve_actor_security_level(current_user),
         trace_id=trace_id,
         conversation_id=conversation_id,
         allowed_scope=turn.allowed_scope,
@@ -205,3 +206,14 @@ def _conversation_not_found() -> HTTPException:
 
 def _message_not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+
+
+def _resolve_actor_security_level(current_user: CurrentUser) -> int:
+    """Return the highest document security level the actor may retrieve.
+
+    The admin role is treated as level 3 regardless of the stored user level;
+    otherwise the user's own ``users.security_level`` applies.
+    """
+    if "admin" in current_user.auth.role_codes:
+        return 3
+    return current_user.user.security_level

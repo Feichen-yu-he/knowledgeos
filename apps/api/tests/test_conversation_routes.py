@@ -502,6 +502,7 @@ async def test_stream_completed_relays_sse_and_persists(
         "actor_user_id",
         "actor_tenant_id",
         "actor_role_codes",
+        "actor_security_level",
         "knowledge_base_ids",
         "query",
         "history",
@@ -509,7 +510,8 @@ async def test_stream_completed_relays_sse_and_persists(
     }
     assert fake.calls[0]["knowledge_base_ids"] == [conversation_test_data.member_knowledge_base_id]
     assert fake.calls[0]["actor_user_id"] == conversation_test_data.member_user_id
-    assert fake.calls[0]["retrieval_config_version"] == "v4"
+    assert fake.calls[0]["actor_security_level"] == 1
+    assert fake.calls[0]["retrieval_config_version"] == "v5"
 
     async with AsyncSessionLocal() as session:
         assistant = await session.scalar(
@@ -937,6 +939,7 @@ async def test_client_disconnect_finalizes_cancelled(
         tenant_id=data.tenant_id,
         user_id=data.member_user_id,
         role_codes=(),
+        security_level=1,
         trace_id="disconnect-trace",
         conversation_id=conversation_id,
         allowed_scope=[data.member_knowledge_base_id],
@@ -1013,6 +1016,7 @@ async def test_cancelled_error_shield_finalizes_cancelled(
         tenant_id=data.tenant_id,
         user_id=data.member_user_id,
         role_codes=(),
+        security_level=1,
         trace_id="shield-trace",
         conversation_id=conversation_id,
         allowed_scope=[data.member_knowledge_base_id],
@@ -1162,3 +1166,46 @@ async def test_feedback_on_archived_conversation_returns_404(
         f"/api/v1/messages/{assistant_message_id}/feedback", json={"rating": "helpful"}
     )
     assert feedback_response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_stream_actor_security_level_admin_forced_to_3(
+    conversation_client: AsyncClient, conversation_test_data: ConversationTestData
+) -> None:
+    _authenticate(
+        conversation_client,
+        user_id=conversation_test_data.admin_user_id,
+        tenant_id=conversation_test_data.tenant_id,
+    )
+    conversation_id = UUID(
+        (
+            await _create_conversation(
+                conversation_client,
+                knowledge_base_ids=[conversation_test_data.member_knowledge_base_id],
+            )
+        )["id"]
+    )
+    fake = FakeAnswerStreamClient(
+        events=[
+            _completed(
+                trace_id="admin-sec-trace",
+                answer="Answer [E1]",
+                citations=[
+                    _evidence(
+                        document_id=conversation_test_data.ready_document_id,
+                        chunk_id=conversation_test_data.ready_chunk_id,
+                    )
+                ],
+            )
+        ]
+    )
+    _override_answer_client(fake)
+
+    response = await conversation_client.post(
+        f"/api/v1/conversations/{conversation_id}/messages:stream",
+        headers={"X-Trace-Id": "admin-sec-trace"},
+        json={"query": "policy"},
+    )
+
+    assert response.status_code == 200
+    assert fake.calls[0]["actor_security_level"] == 3

@@ -12,7 +12,7 @@ from redis.exceptions import RedisError
 from core.config import Settings, get_settings
 from modules.ingestion.models import IngestionJob, IngestionJobType
 
-INGESTION_EVENT_VERSION = "1"
+INGESTION_EVENT_VERSION = "2"
 INGESTION_QUEUED_EVENT_TYPE = "ingestion_job.queued"
 
 
@@ -22,12 +22,13 @@ class IngestionQueueError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class IngestionJobQueuedEvent:
-    """The strongly typed form of packages/contracts/ingestion-job-event.v1.json."""
+    """The strongly typed form of packages/contracts/ingestion-job-event.v2.json."""
 
     job_id: UUID
     tenant_id: UUID
     document_id: UUID
     job_type: IngestionJobType
+    security_level: int
     occurred_at: datetime
     trace_id: str
 
@@ -40,6 +41,7 @@ class IngestionJobQueuedEvent:
             "tenant_id": str(self.tenant_id),
             "document_id": str(self.document_id),
             "job_type": self.job_type.value,
+            "security_level": str(self.security_level),
             "occurred_at": self.occurred_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             "trace_id": self.trace_id,
         }
@@ -53,13 +55,16 @@ class IngestionQueue:
         self.max_len = settings.ingestion_stream_max_len
         self._redis = Redis.from_url(settings.redis_url, decode_responses=True)
 
-    async def publish_queued_job(self, *, job: IngestionJob, trace_id: str) -> str:
+    async def publish_queued_job(
+        self, *, job: IngestionJob, security_level: int, trace_id: str
+    ) -> str:
         """Append a versioned queued-job event and return its Redis Stream entry identifier."""
         event = IngestionJobQueuedEvent(
             job_id=job.id,
             tenant_id=job.tenant_id,
             document_id=job.document_id,
             job_type=job.job_type,
+            security_level=security_level,
             occurred_at=datetime.now(UTC),
             trace_id=trace_id,
         )

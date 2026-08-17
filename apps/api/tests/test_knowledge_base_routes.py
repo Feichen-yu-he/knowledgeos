@@ -350,6 +350,7 @@ def _assert_queued_event(
     tenant_id: UUID,
     document_id: str,
     job_type: str,
+    security_level: int,
 ) -> None:
     assert set(event) == {
         "event_version",
@@ -358,6 +359,7 @@ def _assert_queued_event(
         "tenant_id",
         "document_id",
         "job_type",
+        "security_level",
         "occurred_at",
         "trace_id",
     }
@@ -367,6 +369,7 @@ def _assert_queued_event(
     assert event["tenant_id"] == str(tenant_id)
     assert event["document_id"] == document_id
     assert event["job_type"] == job_type
+    assert event["security_level"] == str(security_level)
     assert event["occurred_at"].endswith("Z")
     assert event["trace_id"]
 
@@ -702,6 +705,7 @@ async def test_document_upload_persists_minio_object_document_and_ingestion_job(
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=payload["document"]["id"],
         job_type="ingest",
+        security_level=1,
     )
     assert content.decode() not in events[0][1].values()
     assert "knowledgeos-dev-password" not in events[0][1].values()
@@ -772,6 +776,7 @@ async def test_document_version_upload_preserves_current_source_until_worker_act
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=replacement_payload["document"]["id"],
         job_type="ingest",
+        security_level=1,
     )
 
 
@@ -962,6 +967,7 @@ async def test_document_delete_is_authorized_soft_idempotent_and_queued(
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=str(ready_document_id),
         job_type="delete",
+        security_level=1,
     )
 
 
@@ -1057,6 +1063,7 @@ async def test_supported_document_types_document_listing_and_failed_retry(
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=str(document_id),
         job_type="reprocess",
+        security_level=1,
     )
 
     _authenticate(
@@ -1134,6 +1141,7 @@ async def test_database_failure_compensates_uploaded_object(
                 knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
                 upload=upload,
                 object_storage=storage,
+                security_level=1,
             )
 
     assert cleanup_key is not None
@@ -1175,6 +1183,7 @@ async def test_redis_publish_failure_keeps_uploaded_document_and_queued_job(
             knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
             upload=upload,
             object_storage=get_object_storage_client(),
+            security_level=1,
             ingestion_queue=failing_queue,
         )
 
@@ -1187,3 +1196,47 @@ async def test_redis_publish_failure_keeps_uploaded_document_and_queued_job(
     assert job is not None
     assert job.status is IngestionJobStatus.QUEUED
     failing_queue.publish_queued_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_document_upload_security_level_persists_and_emits(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    endpoint = (
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/documents"
+    )
+
+    default_response = await knowledge_base_client.post(
+        endpoint, files={"file": ("default.txt", b"default", "text/plain")}
+    )
+    level_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("confidential.txt", b"confidential", "text/plain")},
+        data={"security_level": "2"},
+    )
+    invalid_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("invalid.txt", b"invalid", "text/plain")},
+        data={"security_level": "4"},
+    )
+
+    assert default_response.status_code == 201
+    assert level_response.status_code == 201
+    assert invalid_response.status_code == 422
+
+    default_id = UUID(default_response.json()["document"]["id"])
+    level_id = UUID(level_response.json()["document"]["id"])
+    async with AsyncSessionLocal() as session:
+        default_document = await session.get(Document, default_id)
+        level_document = await session.get(Document, level_id)
+    assert default_document is not None and default_document.security_level == 1
+    assert level_document is not None and level_document.security_level == 2
+
+    events_by_document = {event["document_id"]: event for _, event in await _ingestion_events()}
+    assert events_by_document[str(default_id)]["security_level"] == "1"
+    assert events_by_document[str(level_id)]["security_level"] == "2"

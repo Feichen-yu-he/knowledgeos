@@ -131,6 +131,7 @@ async def upload_document(
     knowledge_base_id: UUID,
     upload: ValidatedUpload,
     object_storage: ObjectStorageClient,
+    security_level: int,
     ingestion_queue: IngestionQueue | None = None,
 ) -> UploadedDocumentResponse:
     """Store an object then atomically persist its document metadata and queued ingest job."""
@@ -178,6 +179,7 @@ async def upload_document(
         # Sprint 0 stores the lowercase SHA-256 digest in the legacy checksum field.
         checksum=upload.checksum,
         created_by_user_id=current_user.auth.user_id,
+        security_level=security_level,
     )
     job = IngestionJob(
         tenant_id=current_user.auth.tenant_id,
@@ -207,6 +209,7 @@ async def upload_document(
         ingestion_queue=ingestion_queue or get_ingestion_queue(),
         job=job,
         current_user=current_user,
+        security_level=document.security_level,
     )
 
     return UploadedDocumentResponse(
@@ -221,6 +224,7 @@ async def create_document_version(
     document_id: UUID,
     upload: ValidatedUpload,
     object_storage: ObjectStorageClient,
+    security_level: int,
     ingestion_queue: IngestionQueue | None = None,
 ) -> UploadedDocumentResponse:
     """Upload a non-current replacement that becomes current only after worker finalization.
@@ -307,6 +311,7 @@ async def create_document_version(
         file_size_bytes=len(upload.content),
         checksum=upload.checksum,
         created_by_user_id=current_user.auth.user_id,
+        security_level=security_level,
     )
     job = IngestionJob(
         tenant_id=current_user.auth.tenant_id,
@@ -336,6 +341,7 @@ async def create_document_version(
         ingestion_queue=ingestion_queue or get_ingestion_queue(),
         job=job,
         current_user=current_user,
+        security_level=replacement.security_level,
     )
     return UploadedDocumentResponse(
         document=_to_document_response(replacement), ingestion_job=_to_ingestion_job_response(job)
@@ -446,6 +452,7 @@ async def retry_document_ingestion(
         ingestion_queue=ingestion_queue or get_ingestion_queue(),
         job=retry_job,
         current_user=current_user,
+        security_level=document.security_level,
     )
     return _to_ingestion_job_response(retry_job)
 
@@ -520,6 +527,7 @@ async def delete_document(
         ingestion_queue=ingestion_queue or get_ingestion_queue(),
         job=delete_job,
         current_user=current_user,
+        security_level=document.security_level,
     )
     return DeletedDocumentResponse(
         document=_to_document_response(document),
@@ -623,11 +631,17 @@ async def _compensate_object_upload(
 
 
 async def _publish_queued_job(
-    *, ingestion_queue: IngestionQueue, job: IngestionJob, current_user: CurrentUser
+    *,
+    ingestion_queue: IngestionQueue,
+    job: IngestionJob,
+    current_user: CurrentUser,
+    security_level: int,
 ) -> None:
     """Best-effort post-commit event publication; queued PostgreSQL facts are never rolled back."""
     try:
-        await ingestion_queue.publish_queued_job(job=job, trace_id=current_user.auth.trace_id)
+        await ingestion_queue.publish_queued_job(
+            job=job, security_level=security_level, trace_id=current_user.auth.trace_id
+        )
     except IngestionQueueError:
         logger.exception(
             "ingestion_job_event_publish_failed trace_id=%s tenant_id=%s document_id=%s job_id=%s",

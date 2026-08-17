@@ -67,9 +67,7 @@ class User(Base):
         server_default=text("'active'"),
     )
     # P1-3 security rank the user may retrieve up to (0=public..3=restricted).
-    security_level: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=text("1")
-    )
+    security_level: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
