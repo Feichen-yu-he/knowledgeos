@@ -44,6 +44,7 @@
 | E3 | Parent-Child 检索扩展语义 | 主控 | 子级命中后按 parent_chunk_id 扩展父级上下文，需与 Context Builder 的 token 预算协同；是否进入 RAG Run 统计 | **已定**：A 窗口「统一扩展」——融合后 rerank 结果统一做（父 chunk 只在 PG、两路候选形态一致），双层 token 预算（`parent_context_max_tokens=1200` + `context_max_tokens`）；父扩展不进 RAG Run 统计（可选后续契约 v2 加字段） |
 | E4 | SimHash 去重阈值 | 主控 | 汉明距离 ≤3 视为近重复（64-bit SimHash）；MVP 只做文档级，chunk 级去重后续 | **已裁决**：阈值 3→5（D 窗口实测「改一词」距离 5、完全不同 37；5 能抓近重复不误判） |
 | E5 | 质量看板指标范围 | 主控 | MVP：数据规模、解析失败率、质量分分布、检索指标；不做实时监控告警 | **已定**：B/C 窗口本轮实现最小闭环（文档/chunk/租户数、平均分、5 桶分布、解析失败、去重命中）；扩展指标（失败率/去重率/向量数/chunk 级质量/检索指标）留后续 |
+| E6 | Parent-Child 存量回填方案 | D 窗口 | 存量扁平 chunk 无 parent_chunk_id；方案 A（补父级，现有 chunk_id 不变，citation 安全）/ B（彻底重建，成本高）/ C（不做） | **已裁决：方案 A**——为现有扁平 chunk 生成父 chunk（parent_chunk_id=NULL），现有 chunk_id 不变；父只存 PG 不进 Qdrant；对齐失败的 chunk 保持 parent_chunk_id=NULL 自包含。**待 D 窗口实现** |
 
 ## 5. 集成记录表
 
