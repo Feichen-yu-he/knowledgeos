@@ -17,3 +17,5 @@ class ParsedSegment:
 class ParsedDocument:
     segments: list[ParsedSegment]
     title: str | None = None
+    source_type: str | None = None
+    source_object_id: str | None = None
