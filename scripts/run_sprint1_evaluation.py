@@ -1,9 +1,10 @@
-"""Run the Sprint 1 final evaluation set end-to-end and emit a JSON report.
+"""Run a Sprint 1 evaluation set end-to-end and emit a JSON report.
 
-Drives the real dev API: log in as the evaluation user, create one conversation
-per case with the resolved knowledge-base scope, stream the answer, then assert
-the README section 3 rules.  Serial, with a per-case timeout and limited retry
-for transient ``error`` events (RAG/LLM unavailable).
+Drives the real dev API: log in as the evaluation user (or the non-member
+employee for ``same_tenant_non_member`` cases), create one conversation per case
+with the resolved knowledge-base scope, stream the answer, then assert the README
+section 3 rules.  Serial, with a per-case timeout and limited retry for transient
+``error`` events (RAG/LLM unavailable).
 
 Marker -> knowledge-base id resolution reads ``scripts/eval_tenant_config.json``
 (produced by scripts/setup_eval_tenant.py); the evaluation JSONL itself never
@@ -11,7 +12,11 @@ contains UUIDs.
 
 Usage (from the repository root):
 
-    python3 scripts/run_sprint1_evaluation.py
+    python3 scripts/run_sprint1_evaluation.py [dev|validation|final]
+
+``final`` is the default and the only set gated in CI.  ``dev`` exercises the
+``same_tenant_non_member`` (employee subject) and ``conflicting`` cases that the
+final set does not carry.
 """
 
 from __future__ import annotations
@@ -25,8 +30,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "scripts" / "eval_tenant_config.json"
-ASSET = ROOT / "docs" / "evaluation" / "sprint1-qa-final-v1.jsonl"
-REPORT_PATH = ROOT / "scripts" / "eval_report_sprint1_final.json"
+
+ASSETS: dict[str, tuple[Path, Path]] = {
+    "final": (
+        ROOT / "docs" / "evaluation" / "sprint1-qa-final-v1.jsonl",
+        ROOT / "scripts" / "eval_report_sprint1_final.json",
+    ),
+    "validation": (
+        ROOT / "docs" / "evaluation" / "sprint1-qa-validation-v1.jsonl",
+        ROOT / "scripts" / "eval_report_sprint1_validation.json",
+    ),
+    "dev": (
+        ROOT / "docs" / "evaluation" / "sprint1-qa-dev-v1.jsonl",
+        ROOT / "scripts" / "eval_report_sprint1_dev.json",
+    ),
+}
 
 STREAM_TIMEOUT_SECONDS = 180
 MAX_ATTEMPTS = 3
@@ -43,8 +61,8 @@ def load_config() -> dict:
     return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
 
 
-def load_cases() -> list[dict]:
-    return [json.loads(line) for line in ASSET.read_text(encoding="utf-8").splitlines() if line]
+def load_cases(asset_path: Path) -> list[dict]:
+    return [json.loads(line) for line in asset_path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def login(api_base: str, user: dict) -> str:
@@ -59,8 +77,20 @@ def login(api_base: str, user: dict) -> str:
         set_cookie = response.headers.get("Set-Cookie", "")
     token = set_cookie.split(";", 1)[0] if set_cookie else ""
     if not token:
-        raise EvalError("login returned no cookie")
+        raise EvalError(f"login returned no cookie for {user['email']}")
     return token
+
+
+def actor_for_case(case: dict, config: dict) -> dict:
+    """Resolve the identity that asks the question.
+
+    ``same_tenant_non_member`` must run as the non-member employee so that the
+    isolation boundary is actually exercised; an admin bypasses the membership
+    filter.  Everything else runs as the evaluation (admin) user.
+    """
+    if case["category"] == "same_tenant_non_member":
+        return config["employee_user"]
+    return config["eval_user"]
 
 
 def api_json(api_base: str, cookie: str, path: str, *, body: dict | None = None) -> dict:
@@ -79,7 +109,7 @@ def create_conversation(api_base: str, cookie: str, kb_ids: list[str]) -> str:
         api_base,
         cookie,
         "/api/v1/conversations",
-        body={"title": "Eval final run", "knowledge_base_ids": kb_ids},
+        body={"title": "Eval run", "knowledge_base_ids": kb_ids},
     )
     return payload["id"]
 
@@ -181,14 +211,26 @@ def run_case(
 
 
 def main() -> None:
+    asset_name = sys.argv[1] if len(sys.argv) > 1 else "final"
+    if asset_name not in ASSETS:
+        valid = ", ".join(sorted(ASSETS))
+        raise EvalError(f"unknown evaluation set {asset_name!r}; choose one of: {valid}")
+    asset_path, report_path = ASSETS[asset_name]
+
     config = load_config()
     api_base = config["api_base_url"]
     markers = config["markers"]
-    cookie = login(api_base, config["eval_user"])
-    cases = load_cases()
+    cases = load_cases(asset_path)
 
+    cookies: dict[str, str] = {}
     results = []
     for case in cases:
+        actor = actor_for_case(case, config)
+        email = actor["email"]
+        if email not in cookies:
+            cookies[email] = login(api_base, actor)
+        cookie = cookies[email]
+
         started = time.time()
         passed, reasons, actual, attempts = run_case(api_base, cookie, case, markers)
         elapsed = round(time.time() - started, 1)
@@ -197,6 +239,7 @@ def main() -> None:
                 "id": case["id"],
                 "category": case["category"],
                 "expected_outcome": case["expected_outcome"],
+                "actor": email,
                 "passed": passed,
                 "attempts": attempts,
                 "elapsed_seconds": elapsed,
@@ -210,18 +253,18 @@ def main() -> None:
     total = len(results)
     passed_count = sum(1 for r in results if r["passed"])
     report = {
-        "asset": str(ASSET),
+        "asset": str(asset_path),
         "total": total,
         "passed": passed_count,
         "failed": total - passed_count,
         "results": results,
     }
-    REPORT_PATH.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"\nSummary: {passed_count}/{total} passed")
     for r in results:
         if not r["passed"]:
             print(f"  FAIL {r['id']}: {r['reasons']}")
-    print(f"Report: {REPORT_PATH}")
+    print(f"Report: {report_path}")
 
 
 if __name__ == "__main__":

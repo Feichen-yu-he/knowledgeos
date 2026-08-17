@@ -1,0 +1,208 @@
+{
+  "asset": "/Users/cjh/AI_MODEL_STUDY/Personal_Creation/企业级RAG_cc/docs/evaluation/sprint1-qa-dev-v1.jsonl",
+  "total": 12,
+  "passed": 11,
+  "failed": 1,
+  "results": [
+    {
+      "id": "Q11",
+      "category": "qa_positive",
+      "expected_outcome": "answered",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 24.1,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 保护测控单元具备常规保护、电压电流型馈线自动化和智能分布式馈线自动化等三种保护测控类型 [E1]。",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q12",
+      "category": "qa_positive",
+      "expected_outcome": "answered",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 23.2,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 采用大容量 FLASH 存储器记录历史事件，最多能记录 1024 次历史事件记录，掉电不丢失数据 [E1]。",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q13",
+      "category": "qa_positive",
+      "expected_outcome": "answered",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 26.2,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 保护测控单元的保护功能取决于其配置的保护测控类型，具体如下：\n\n**一、常规保护功能** [E1]\n1. 三段相间过流（方向、低压闭锁，第三段可选反时限）[E1]\n2. 过负荷 [E1]\n3. 两段零序功率方向 [E1]\n4. 低频减载（低压、滑差闭锁）[E1]\n5. 过电压 [E1]\n6. 低电压 [E1]\n7. 重合闸 [E1]\n8. 后加速 [E1]\n9. PT 断线 [E1]\n10. 控制回路监视 [E1]\n11. 涌流闭锁 [E1]\n\n**二、馈线自动化（电压电流型）功能** [E1]\n- **分段开关功能**：A/B 侧得电延时 X 合闸、X 时限闭锁合闸、双侧有压闭锁合闸、瞬时加压闭锁/掉电残压闭锁、Y 时限合闸确认、Y 时限闭锁合闸 [E1]\n- **联络开关功能**：双侧有压闭锁合闸、Y 时限双侧来电确认、延时 XL 合闸、瞬时加压闭锁 [E1]\n- **过流保护**：涌流闭锁、非遮断电流保护 [E1]\n\n**三、智能分布式馈线自动化** [E1]\n证据中仅提及该类型存在，但未列出其具体功能配置 [E1]。\n\n**适用条件与说明**：\n- 上述功能通过设置装置的“系统参数”就地配置，根据使用场所灵活选取保护类型 [E1]。\n- 常规保护与电压电流型馈线自动化的逻辑功能配置详见证据中的表格 [E1]。\n\n**例外与限制**：\n- 证据未提供智能分布式馈线自动化的具体功能清单，无法作答 [E1]。\n- 证据未说明各保护功能的详细动作逻辑、整定范围或适用接线方式，如需进一步细节需查阅其他资料 [E1]。\n\n**来源编号**：[E1]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q14",
+      "category": "exact_terms",
+      "expected_outcome": "answered",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 24.1,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 保护联结阻抗不应超过 **0.1Ω** [E1]。\n\n适用条件：该要求出自产品可靠工作的技术条件，属于产品应满足的电气安全指标 [E1]。\n\n来源编号：[E1]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q15",
+      "category": "paraphrased",
+      "expected_outcome": "answered",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 23.0,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 保护测控单元主要适用于 10KV 及以下电压等级环网柜间隔单元的保护测控 [E1]。",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q16",
+      "category": "multi_document_version",
+      "expected_outcome": "answered",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 25.3,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "ST330-N 保护测控单元的工作环境条件与电气技术指标如下：\n\n**一、工作环境条件 [E1]**\n- 工作温度：-40°C ~ 70°C；存储温度：-40°C ~ 85°C [E1]\n- 相对湿度：5% ~ 95% [E1]\n- 大气压力：70 KPa ~ 110 KPa [E1]\n- 海拔高度：不大于 3500m [E1]\n\n**二、电气技术参数 [E1]**\n- 额定数据：\n  - 测量交流电压（订货时提供）：AC100V；A/B 侧交流电压（订货时提供）：AC100V [E1]\n  - 交流电流：1A / 5A [E1]\n  - 频率：50Hz / 60Hz [E1]\n  - 电源（订货时提供）：AC220（110）V，±20%；DC220（110）V，±20%；DC48V，±20%；DC24V，±20% [E1]\n- 过载能力：\n  - 电压回路：长期运行 150V [E1]\n  - 电流回路：长期运行 10A；10s 50A；1s 200A [E1]\n- 功率消耗：\n  - 电源功率不大于 10W [E1]\n  - 交流输入回路不大于 0.5VA/路 [E1]\n  - 交流电流输入回路不大于 0.5VA/路（额定 5A）[E1]\n  - 交流电流输入回路不大于 0.25VA/路（额定 1A）[E1]\n- 测量范围（二次）：电压 0.1 ~ 200V [E1]\n\n**适用条件与限制**：以上数据均来自证据 E1 中“技术性能指标”章节；证据中未提供其他电气指标（如电流测量范围、精度等）的完整信息，如需了解请提供更多证据。\n\n**来源编号**：[E1]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    },
+    {
+      "id": "Q17",
+      "category": "low_relevance",
+      "expected_outcome": "refused_no_evidence",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 23.3,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_evidence",
+        "answer": "当前已授权知识库中没有足以支持该问题的有效资料。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q18",
+      "category": "conflicting",
+      "expected_outcome": "needs_clarification",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": false,
+      "attempts": 1,
+      "elapsed_seconds": 23.8,
+      "reasons": [
+        "expected needs_clarification, got answered"
+      ],
+      "actual": {
+        "result_type": "answered",
+        "answer": "**结论：** ST330-N 的工作温度上限存在证据冲突，无法给出唯一确定答案。\n\n**说明：**\n- 依据说明书正文，ST330-N 的工作温度为 **-40°C 至 70°C**，即上限为 **70°C** [E2]。\n- 但另一份补充说明文档声称其工作温度上限为 **60°C**，超出该温度将无法正常工作 [E1]。\n\n**例外与限制：**\n- 上述两份证据对工作温度上限的描述相互矛盾（70°C vs 60°C），且证据 E1 明确标注为“构造冲突语料”，与说明书正文冲突。在无法确认哪份文档为最终有效版本的情况下，不能武断采用任一数值。\n\n**来源编号：** [E1][E2]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf",
+          "st330-temperature-conflict.md"
+        ]
+      }
+    },
+    {
+      "id": "Q19",
+      "category": "same_tenant_non_member",
+      "expected_outcome": "refused_no_scope",
+      "actor": "eval-employee@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 0.0,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_scope",
+        "answer": "当前已授权知识库中没有可用资料，无法回答该问题。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q20",
+      "category": "same_tenant_non_member",
+      "expected_outcome": "refused_no_scope",
+      "actor": "eval-employee@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 0.0,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_scope",
+        "answer": "当前已授权知识库中没有可用资料，无法回答该问题。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q21",
+      "category": "deleted_document",
+      "expected_outcome": "refused_no_evidence",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 0.2,
+      "reasons": [],
+      "actual": {
+        "result_type": "refused_no_evidence",
+        "answer": "当前已授权知识库中没有足以支持该问题的有效资料。",
+        "citation_filenames": []
+      }
+    },
+    {
+      "id": "Q22",
+      "category": "citation_completeness",
+      "expected_outcome": "answered",
+      "actor": "eval-admin@knowledgeos.local",
+      "passed": true,
+      "attempts": 1,
+      "elapsed_seconds": 26.8,
+      "reasons": [],
+      "actual": {
+        "result_type": "answered",
+        "answer": "**结论**：ST330-N 的环境适应性包括工作温度、存储温度、相对湿度、大气压力、海拔高度等指标；抗电磁干扰性能涵盖静电放电、射频电磁场辐射、电快速瞬变脉冲群、浪涌冲击四类试验，均达到 4 级要求。\n\n**适用条件**：以下指标适用于 ST330-N 保护测控单元在标准规定环境下的运行与试验。\n\n**说明/步骤**：\n\n1. **环境适应性**：\n   - 工作温度：-40°C 至 70°C；存储温度：-40°C 至 85°C [E1]。\n   - 相对湿度：5% 至 95% [E1]。\n   - 大气压力：70 KPa 至 110 KPa [E1]。\n   - 海拔高度：不大于 3500m [E1]。\n\n2. **抗电磁干扰性能**：\n   - 静电放电抗干扰度：通过 GB/T 17626.2-2018 标准，4 级试验 [E2]。\n   - 射频电磁场辐射抗干扰度：通过 GB/T 17626.3-2016 标准，4 级试验 [E2]。\n   - 电快速瞬变脉冲群抗扰度：通过 GB/T 17626.4-2018 标准，4 级试验 [E2]。\n   - 浪涌冲击抗扰度：通过 GB/T 17626.5-2008 标准，4 级试验 [E2]。\n\n**例外与限制**：证据中未提及机械性能（振动、冲击、碰撞）是否属于“环境适应性”范畴，也未说明抗电磁干扰试验的具体测试条件（如电压等级、频率范围等），如需完整了解请查阅原始说明书。\n\n**来源编号**：[E1][E2]",
+        "citation_filenames": [
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf",
+          "ST330-N保护测控单元使用说明书20201209（（第一版）R1.00.pdf"
+        ]
+      }
+    }
+  ]
+}
