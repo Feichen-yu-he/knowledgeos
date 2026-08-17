@@ -1,0 +1,53 @@
+# KnowledgeOS Sprint 2（第三阶段）协作状态
+
+> 本文件是 Sprint 2 多窗口协作的唯一权威状态文件，**仅主控窗口可修改**。
+> 基线：2026-08-17（基线 commit `1950023`）。Sprint 1 协作状态见 `docs/协作状态.md`。
+> 阶段定位：数据工程——把「能跑」的知识流水线升级为「治理完备」。
+
+## 1. 迁移基线
+
+| 迁移 | 内容 | 状态 |
+| --- | --- | --- |
+| `20260817_0007` | documents 加 `quality_score`（0..1，可空）+ `fingerprint`（SimHash，char64，可空，带索引）；document_chunks 加 `parent_chunk_id`（uuid 可空，同租户自引用外键 SET NULL，带索引）+ `quality_score`（可空） | **已应用到 dev 库 + knowledgeos_test 库** |
+
+规则：迁移只新增、不修改既有迁移。模型（`apps/api/src/modules/**`）与迁移由主控统一维护。
+
+## 2. 窗口分工与文件所有权
+
+| 文件/目录 | 主控 | D Worker | B API | A RAG | C Web |
+| --- | --- | --- | --- | --- | --- |
+| `apps/api/src/migrations/**`、`modules/**` | **写** | 读 | 读 | 读 | 读 |
+| `apps/data-worker/src/**`、`tests/**` | 读 | **写（第三阶段主力）** | 读 | 读 | — |
+| `apps/api/src/api/**`、`services/**`（看板/质量接口） | 读 | 读 | **写** | 读 | 读 |
+| `apps/rag-service/src/**`（检索扩展） | 读 | 读 | 读 | **写** | — |
+| `apps/web/src/**`、`tests/**` | 读 | — | 读 | — | **写** |
+| `docs/**`、`packages/contracts/**` | **写** | 读 | 读 | 读 | 读 |
+| `infra/compose/**` | **写（协调）** | 申报后写 | 读 | 申报后写 | 读 |
+
+## 3. 工作包与窗口分配
+
+| 工作包 | 内容 | 窗口 |
+| --- | --- | --- |
+| P0-1 Excel 数据源 | xlsx/csv 解析 + 表格转语义单元 | D |
+| P0-2 扫描 PDF OCR | OCR 接入 + 失败标记 + 低置信隔离 | D |
+| P0-3 文档去重 | SimHash 计算 + 入库前去重 | D |
+| P0-4 质量评分 | quality_score 计算 + 落库 + 检索排序接入 | D（计算）+ B（落库/接口）+ A（排序） |
+| P0-5 Parent-Child Chunk | 父子切片 + 检索扩展父级上下文 | D（切片）+ A（检索） |
+| P0-6 质量看板 | 数据规模/处理/质量/检索指标页面 | B（API）+ C（页面） |
+
+## 4. 待决策区
+
+| # | 事项 | 提出方 | 建议/选项 | 状态 |
+| --- | --- | --- | --- | --- |
+| E1 | OCR 引擎选型 | 主控 | RapidOCR（轻量 onnx，~几百 MB）vs PaddleOCR（重，几 GB）vs Tesseract（弱中文）。**当前无扫描件样本**，验证策略：先接引擎 + 失败标记，扫描件质量评测待用户提供样本 | 待 D 窗口方案 |
+| E2 | 质量评分算法 | 主控 | 文档级 5 维（完整性/可读性/结构性/权威性/新鲜度）加权，输出 0..1；MVP 先用启发式规则，权威性/新鲜度依赖 Metadata 暂用默认 | 待 D 窗口方案 |
+| E3 | Parent-Child 检索扩展语义 | 主控 | 子级命中后按 parent_chunk_id 扩展父级上下文，需与 Context Builder 的 token 预算协同；是否进入 RAG Run 统计 | 待 A 窗口方案 |
+| E4 | SimHash 去重阈值 | 主控 | 汉明距离 ≤3 视为近重复（64-bit SimHash）；MVP 只做文档级，chunk 级去重后续 | 待 D 窗口方案 |
+| E5 | 质量看板指标范围 | 主控 | MVP：数据规模（文档/chunk/向量数）、解析失败率、质量分分布、检索指标（复用评测）；不做实时监控告警 | 待 B/C 窗口方案 |
+
+## 5. 集成记录表
+
+| 日期 | 工件/事件 | 说明 | 窗口 | 状态 |
+| --- | --- | --- | --- | --- |
+| 2026-08-17 | Sprint 2 基线 | 迁移 0007 应用（dev + test 库）、alembic check 全绿、81 tests 全绿 | 主控 | 完成 |
+| — | P0-1..P0-6 | 数据工程六个工作包 | D/B/A/C | 待开工 |
