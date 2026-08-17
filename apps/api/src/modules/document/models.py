@@ -68,6 +68,10 @@ class Document(Base):
         CheckConstraint("version >= 1", name="ck_documents_version_positive"),
         CheckConstraint("file_size_bytes >= 0", name="ck_documents_file_size_nonnegative"),
         CheckConstraint(
+            "security_level >= 0 AND security_level <= 3",
+            name="ck_documents_security_level_range",
+        ),
+        CheckConstraint(
             "(status = 'deleted' AND deleted_at IS NOT NULL) "
             "OR (status <> 'deleted' AND deleted_at IS NULL)",
             name="ck_documents_soft_delete_consistency",
@@ -123,6 +127,11 @@ class Document(Base):
     # SimHash fingerprint for semantic deduplication.
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # P1-3 document-level security rank (0=public..3=restricted); users may
+    # retrieve documents whose level is at or below their own.
+    security_level: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
     created_by_user_id: Mapped[UUID] = mapped_column(nullable=False)
     failure_reason: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

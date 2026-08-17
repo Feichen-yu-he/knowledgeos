@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     UniqueConstraint,
     text,
@@ -46,6 +47,10 @@ class User(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
         UniqueConstraint("tenant_id", "id", name="uq_users_tenant_id"),
+        CheckConstraint(
+            "security_level >= 0 AND security_level <= 3",
+            name="ck_users_security_level_range",
+        ),
         Index("ix_users_tenant_status", "tenant_id", "status"),
     )
 
@@ -60,6 +65,10 @@ class User(Base):
         Enum(UserStatus, name="user_status", native_enum=True, values_callable=enum_values),
         nullable=False,
         server_default=text("'active'"),
+    )
+    # P1-3 security rank the user may retrieve up to (0=public..3=restricted).
+    security_level: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
