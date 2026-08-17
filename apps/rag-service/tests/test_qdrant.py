@@ -54,3 +54,34 @@ def test_filter_has_non_optional_tenant_scope_ready_and_embedding_version() -> N
 async def test_invalid_collection_refuses_service_startup(exists, vectors, error: str) -> None:
     with pytest.raises(RetrievalError, match=error):
         await QdrantVectorClient(settings(), client=Client(exists, vectors)).validate_collection()
+
+
+@pytest.mark.asyncio
+async def test_validate_collection_accepts_the_alias() -> None:
+    client = Client(True, VectorParams(size=1024, distance=Distance.COSINE))
+    await QdrantVectorClient(settings(), client=client).validate_collection()
+
+
+def test_collection_name_defaults_to_the_version_agnostic_alias() -> None:
+    assert settings().qdrant_collection_name == "knowledgeos-bge-m3-current"
+
+
+class SearchClient:
+    def __init__(self) -> None:
+        self.last_collection: str | None = None
+
+    def search(self, *, collection_name: str, **kwargs: object) -> list[object]:
+        self.last_collection = collection_name
+        return []
+
+
+@pytest.mark.asyncio
+async def test_search_targets_the_configured_alias() -> None:
+    client = SearchClient()
+    await QdrantVectorClient(settings(), client=client).search(
+        query_vector=[0.0] * 1024,
+        tenant_id=uuid4(),
+        knowledge_base_ids=[uuid4()],
+        limit=8,
+    )
+    assert client.last_collection == "knowledgeos-bge-m3-current"

@@ -150,7 +150,7 @@ services:
       RERANKER_DEVICE: ${RERANKER_DEVICE:-cpu}
       RERANKER_MAX_LENGTH: ${RERANKER_MAX_LENGTH:-512}
       QDRANT_URL: http://qdrant:6333
-      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-v1}
+      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-current}
       SENTENCE_TRANSFORMERS_HOME: /var/lib/knowledgeos/models
       HF_HOME: /var/lib/knowledgeos/models
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
@@ -173,7 +173,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       RAG_INTERNAL_SERVICE_TOKEN: ${RAG_INTERNAL_SERVICE_TOKEN:?RAG_INTERNAL_SERVICE_TOKEN must be set in .env}
       QDRANT_URL: http://qdrant:6333
-      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-v1}
+      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-current}
       EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-m3}
       EMBEDDING_MODEL_VERSION: ${EMBEDDING_MODEL_VERSION:-bge-m3-v1}
       EMBEDDING_DEVICE: ${EMBEDDING_DEVICE:-cpu}
@@ -310,7 +310,7 @@ services:
       OBJECT_STORAGE_USE_SSL: "false"
       OBJECT_STORAGE_TLS_VERIFY: "false"
       QDRANT_URL: http://qdrant:6333
-      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-v1}
+      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-current}
       EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-m3}
       EMBEDDING_MODEL_VERSION: ${EMBEDDING_MODEL_VERSION:-bge-m3-v1}
       EMBEDDING_CACHE_DIR: /var/lib/knowledgeos/models

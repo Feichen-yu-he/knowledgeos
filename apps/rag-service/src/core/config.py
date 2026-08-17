@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     rag_internal_service_token: SecretStr = SecretStr("")
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: SecretStr | None = None
-    qdrant_collection_name: str = "knowledgeos-bge-m3-v1"
+    qdrant_collection_name: str = "knowledgeos-bge-m3-current"
     embedding_model_name: str = "BAAI/bge-m3"
     embedding_model_version: str = "bge-m3-v1"
     embedding_cache_dir: str = "/var/lib/knowledgeos/models"
@@ -69,14 +69,16 @@ class Settings(BaseSettings):
     llm_history_max_messages: int = Field(default=6, ge=0, le=8)
 
     @model_validator(mode="after")
-    def validate_collection_version_and_limits(self) -> Settings:
-        """Keep each configured version bound to its dedicated collection name."""
-        expected_collection = f"knowledgeos-{self.embedding_model_version}"
-        if self.qdrant_collection_name != expected_collection:
-            raise ValueError(
-                "QDRANT_COLLECTION_NAME must equal "
-                f"{expected_collection!r} for EMBEDDING_MODEL_VERSION"
-            )
+    def validate_collection_and_limits(self) -> Settings:
+        """Validate limits; the collection name is a version-agnostic alias.
+
+        The collection name no longer binds a concrete embedding version: it
+        points at the ``knowledgeos-bge-m3-current`` alias, which the operator
+        re-points when upgrading to a new physical collection. The
+        ``embedding_model_version`` still drives the retrieval payload filter.
+        """
+        if not self.qdrant_collection_name.startswith("knowledgeos-"):
+            raise ValueError("QDRANT_COLLECTION_NAME must be a KnowledgeOS collection alias")
         if self.retrieval_default_top_k > self.retrieval_max_top_k:
             raise ValueError("RETRIEVAL_DEFAULT_TOP_K must not exceed RETRIEVAL_MAX_TOP_K")
         if self.evidence_min_score < self.clarification_min_score:
