@@ -49,6 +49,9 @@
 | E3 | Parent-Child 检索扩展语义 | 主控 | 子级命中后按 parent_chunk_id 扩展父级上下文，需与 Context Builder 的 token 预算协同；是否进入 RAG Run 统计 | **已定**：A 窗口「统一扩展」——融合后 rerank 结果统一做（父 chunk 只在 PG、两路候选形态一致），双层 token 预算（`parent_context_max_tokens=1200` + `context_max_tokens`）；父扩展不进 RAG Run 统计（可选后续契约 v2 加字段） |
 | E4 | SimHash 去重阈值 | 主控 | 汉明距离 ≤3 视为近重复（64-bit SimHash）；MVP 只做文档级，chunk 级去重后续 | **已裁决**：阈值 3→5（D 窗口实测「改一词」距离 5、完全不同 37；5 能抓近重复不误判） |
 | E5 | 质量看板指标范围 | 主控 | MVP：数据规模、解析失败率、质量分分布、检索指标；不做实时监控告警 | **已定**：B/C 窗口本轮实现最小闭环（文档/chunk/租户数、平均分、5 桶分布、解析失败、去重命中）；扩展指标（失败率/去重率/向量数/chunk 级质量/检索指标）留后续 |
+| E7 | P1-4 同步触发方式 | D 窗口 | sync 检测 vs 自动重处理三选一 | **已裁决：方案 ①**——sync 只检测+报告变更清单（SHA-256 三态），重处理人工走 API（个人项目无调度平台，最务实） |
+| E8 | P1-5 别名命名约定 | D 窗口 | 物理 collection v1/v2 + alias current；需 A 窗口 RAG 改用 alias 名 | **已完成**：A 窗口 `qdrant_collection_name` 默认 alias、validator 放宽；ensure_collection 复用（rag-service 无 create 逻辑）；主控建 alias + compose 五处改 alias。**运维提醒**：alias 切 v2 时 EMBEDDING_MODEL_VERSION 须同步改（payload filter 匹配），否则零召回 |
+| E9 | data-worker ensure_collection 与 alias 边界 | 主控 | data-worker 的 QdrantIndex.ensure_collection 用 alias 名：alias 存在时 `collection_exists`=True 安全；alias 缺失时会 `create_collection(alias)` 误建物理 collection 叫 current（而非真 alias） | **待 D 窗口评估**（建议：ensure_collection 解析 alias→物理名，或 alias 缺失时先建物理+alias） |
 | E6 | Parent-Child 存量回填方案 | D 窗口 | 存量扁平 chunk 无 parent_chunk_id；方案 A（补父级，现有 chunk_id 不变，citation 安全）/ B（彻底重建，成本高）/ C（不做） | **已完成（方案 A）**：`backfill_parent_chunks.py` content_hash 精确对齐（失败率 0%），286 父 chunk + 689 子有 parent；父 search_text=NULL 不进 keyword；端到端验证父级扩展对存量生效 |
 
 ## 5. 集成记录表
