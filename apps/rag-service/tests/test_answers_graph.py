@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from uuid import UUID, uuid4
+
 import pytest
 
 from answering.service import AnswersService, RunSummary
@@ -23,6 +26,33 @@ def pipeline_settings(**overrides: object) -> Settings:
     return Settings(rag_internal_service_token="test", **overrides)  # type: ignore[arg-type]
 
 
+class FakeEnrichment:
+    """Fills parent_chunk_id/quality_score in enrich and parent_content in expand."""
+
+    def __init__(
+        self,
+        *,
+        parent_id: UUID | None = None,
+        parent_content: str | None = None,
+        quality: float | None = None,
+    ) -> None:
+        self.parent_id = parent_id
+        self.parent_content = parent_content
+        self.quality = quality
+
+    async def enrich(self, candidates, *, tenant_id):
+        return [
+            replace(c, parent_chunk_id=self.parent_id, quality_score=self.quality)
+            for c in candidates
+        ]
+
+    async def expand_parents(self, candidates, *, tenant_id):
+        return [
+            replace(c, parent_content=self.parent_content) if c.parent_chunk_id else c
+            for c in candidates
+        ]
+
+
 def make_service(
     settings: Settings,
     *,
@@ -34,6 +64,7 @@ def make_service(
     reranker: FakeReranker | None = None,
     provider: FakeChatProvider | None = None,
     history_evidence: list[Evidence] | None = None,
+    enrichment: FakeEnrichment | None = None,
 ) -> AnswersService:
     return AnswersService(
         settings,
@@ -46,6 +77,7 @@ def make_service(
         ),
         reranker=reranker or FakeReranker(),
         provider=provider or FakeChatProvider(["结论成立 [E1]"]),
+        enrichment=enrichment,
     )
 
 
@@ -465,3 +497,45 @@ async def test_rerank_candidate_limit_does_not_pad_small_sets() -> None:
     assert summary.fused_candidate_count == 5
     assert reranker.last_passage_count == 5
     assert summary.reranked_candidate_count == 5
+
+
+@pytest.mark.asyncio
+async def test_parent_content_reaches_context_through_graph() -> None:
+    chunk = make_evidence_chunk()
+    provider = FakeChatProvider(["结论成立 [E1]。"])
+    enrichment = FakeEnrichment(
+        parent_id=uuid4(), parent_content="父级完整章节：涵盖电压等级适用范围。"
+    )
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[chunk],
+        provider=provider,
+        enrichment=enrichment,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    assert CompletedData.model_validate(data).result_type == "answered"
+    assert summary.result_type == "answered"
+    user_prompt = provider.messages[-1]["content"]
+    assert "父级完整章节" in user_prompt
+    assert "父级上下文" in user_prompt
+
+
+@pytest.mark.asyncio
+async def test_parent_expansion_is_absent_without_parent_link() -> None:
+    chunk = make_evidence_chunk()
+    provider = FakeChatProvider(["结论成立 [E1]。"])
+    enrichment = FakeEnrichment(parent_id=None, parent_content=None)
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[chunk],
+        provider=provider,
+        enrichment=enrichment,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    assert CompletedData.model_validate(data).result_type == "answered"
+    user_prompt = provider.messages[-1]["content"]
+    assert "父级上下文" not in user_prompt

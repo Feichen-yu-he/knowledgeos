@@ -29,11 +29,14 @@ class Candidate:
     vector_rank: int | None = None
     vector_score: float | None = None
     keyword_rank: int | None = None
+    parent_chunk_id: UUID | None = None
+    quality_score: float | None = None
+    parent_content: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class FusedCandidate:
-    """A deduplicated candidate with its fused RRF score."""
+    """A deduplicated candidate with its quality-weighted RRF score."""
 
     candidate: Candidate
     rrf_score: float
@@ -54,13 +57,17 @@ def fuse_candidates(
     *,
     rrf_k: int,
     limit: int,
+    quality_neutral: float = 0.5,
 ) -> list[FusedCandidate]:
     """Reciprocal Rank Fusion with chunk-id dedup and same-document density reduction.
 
     Channel inputs are already rank-ordered. A chunk seen by both channels
-    accumulates both contributions. Immediately adjacent ordinals of the same
-    document are thinned after fusion so one long document cannot crowd out
-    candidates from other documents.
+    accumulates both contributions. Each candidate's fused score is scaled by a
+    quality factor ``0.5 + quality_score`` so low-quality chunks sink and
+    high-quality chunks rise; a missing score falls back to ``quality_neutral``
+    (factor 1.0). Immediately adjacent ordinals of the same document are thinned
+    after fusion so one long document cannot crowd out candidates from other
+    documents.
     """
     contributions: dict[UUID, list[float]] = {}
     candidates_by_chunk: dict[UUID, Candidate] = {}
@@ -72,7 +79,12 @@ def fuse_candidates(
         _store_candidate(candidates_by_chunk, candidate)
     fused = sorted(
         (
-            FusedCandidate(candidate=candidates_by_chunk[chunk_id], rrf_score=sum(scores))
+            FusedCandidate(
+                candidate=candidates_by_chunk[chunk_id],
+                rrf_score=_quality_adjusted_rrf(
+                    sum(scores), candidates_by_chunk[chunk_id], quality_neutral
+                ),
+            )
             for chunk_id, scores in contributions.items()
         ),
         key=lambda item: (
@@ -83,6 +95,12 @@ def fuse_candidates(
         reverse=True,
     )
     return _reduce_same_document_density(fused)[:limit]
+
+
+def _quality_adjusted_rrf(rrf_score: float, candidate: Candidate, neutral: float) -> float:
+    """Scale the RRF score by ``0.5 + quality_score`` so quality stays interpretable."""
+    quality = neutral if candidate.quality_score is None else candidate.quality_score
+    return rrf_score * (0.5 + quality)
 
 
 def _store_candidate(candidates_by_chunk: dict[UUID, Candidate], candidate: Candidate) -> None:

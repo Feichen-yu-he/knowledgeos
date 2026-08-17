@@ -75,3 +75,18 @@ def test_candidate_rank_fields_survive_fusion() -> None:
     assert len(fused) == 1
     assert fused[0].candidate.chunk_id == candidate.chunk_id
     assert isinstance(fused[0].candidate, Candidate)
+
+
+def test_low_quality_candidate_sinks_below_high_quality() -> None:
+    low_quality = make_candidate(quality_score=0.1)
+    high_quality = make_candidate(quality_score=0.9)
+    fused = fuse_candidates([], [low_quality, high_quality], rrf_k=60, limit=10)
+    assert fused[0].candidate.chunk_id == high_quality.chunk_id
+    assert fused[1].candidate.chunk_id == low_quality.chunk_id
+
+
+def test_missing_quality_score_is_neutral_in_fusion() -> None:
+    no_quality = make_candidate()  # quality_score None → factor 1.0
+    low_quality = make_candidate(quality_score=0.1)  # factor 0.6
+    fused = fuse_candidates([], [no_quality, low_quality], rrf_k=60, limit=10)
+    assert fused[0].candidate.chunk_id == no_quality.chunk_id

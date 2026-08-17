@@ -22,8 +22,8 @@ def test_reranker_max_length_bounds_are_enforced(value: int) -> None:
         Settings(rag_internal_service_token="t", reranker_max_length=value)
 
 
-def test_retrieval_config_version_defaults_to_v3() -> None:
-    assert Settings(rag_internal_service_token="t").retrieval_config_version == "v3"
+def test_retrieval_config_version_defaults_to_v4() -> None:
+    assert Settings(rag_internal_service_token="t").retrieval_config_version == "v4"
 
 
 def test_rerank_candidate_limit_defaults_to_16() -> None:

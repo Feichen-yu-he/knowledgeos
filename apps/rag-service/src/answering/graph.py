@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from time import perf_counter
 from typing import Any, Protocol, TypedDict
 
@@ -46,6 +47,7 @@ from retrieval.candidates import (
     fuse_candidates,
 )
 from retrieval.context import ContextBuilder, ContextSelection, Evidence
+from retrieval.enrichment import ChunkEnrichmentService
 from retrieval.keyword import KeywordRetrievalService
 from retrieval.reranker import Reranker
 from retrieval.service import RetrievalExecution, VectorRetrievalService
@@ -103,6 +105,7 @@ def build_answers_graph(
     context_builder: ContextBuilder,
     provider_getter: Callable[[], ChatProvider],
     history_revalidator: Callable[[AnswersStreamRequest], Awaitable[list[Evidence]]],
+    enrichment: ChunkEnrichmentService,
 ) -> Any:
     """Compile the one-way answer pipeline graph bound to the given services."""
     graph = StateGraph(AnswersState)
@@ -183,6 +186,21 @@ def build_answers_graph(
             "keyword_candidate_count": len(keyword_candidates),
             "vector_candidate_count": len(vector_candidates),
             "retrieval_ms": (perf_counter() - started) * 1000,
+        }
+
+    async def enrich(state: AnswersState) -> dict[str, Any]:
+        """Backfill quality_score and parent_chunk_id from PostgreSQL for fusion ranking."""
+        request = state["request"]
+        keyword_candidates = await enrichment.enrich(
+            state.get("keyword_candidates", []), tenant_id=request.actor.tenant_id
+        )
+        vector_candidates = await enrichment.enrich(
+            state.get("vector_candidates", []), tenant_id=request.actor.tenant_id
+        )
+        return {
+            "decision": "continue",
+            "keyword_candidates": keyword_candidates,
+            "vector_candidates": vector_candidates,
         }
 
     async def fuse(state: AnswersState) -> dict[str, Any]:
@@ -276,6 +294,19 @@ def build_answers_graph(
             "reranked_candidate_count": len(reranked),
             "rerank_ms": (perf_counter() - started) * 1000,
         }
+
+    async def expand_parent(state: AnswersState) -> dict[str, Any]:
+        """Attach parent chunk content to reranked candidates for context completeness."""
+        request = state["request"]
+        reranked = state["reranked"]
+        enriched_candidates = await enrichment.expand_parents(
+            [item.candidate for item in reranked], tenant_id=request.actor.tenant_id
+        )
+        reranked = [
+            replace(item, candidate=candidate)
+            for item, candidate in zip(reranked, enriched_candidates, strict=True)
+        ]
+        return {"decision": "continue", "reranked": reranked}
 
     async def build_context(state: AnswersState) -> dict[str, Any]:
         request = state["request"]
@@ -453,8 +484,10 @@ def build_answers_graph(
 
     graph.add_node("authorize_scope", authorize_scope)
     graph.add_node("retrieve_parallel", retrieve_parallel)
+    graph.add_node("enrich", enrich)
     graph.add_node("fuse", fuse)
     graph.add_node("rerank", rerank)
+    graph.add_node("expand_parent", expand_parent)
     graph.add_node("build_context", build_context)
     graph.add_node("evidence_decision", evidence_decision)
     graph.add_node("generate", generate)
@@ -465,12 +498,14 @@ def build_answers_graph(
         "authorize_scope", _route_on_decision, {"continue": "retrieve_parallel", "refuse": "refuse"}
     )
     graph.add_conditional_edges(
-        "retrieve_parallel", _route_on_decision, {"continue": "fuse", "refuse": "refuse"}
+        "retrieve_parallel", _route_on_decision, {"continue": "enrich", "refuse": "refuse"}
     )
+    graph.add_edge("enrich", "fuse")
     graph.add_conditional_edges(
         "fuse", _route_on_decision, {"continue": "rerank", "refuse": "refuse"}
     )
-    graph.add_edge("rerank", "build_context")
+    graph.add_edge("rerank", "expand_parent")
+    graph.add_edge("expand_parent", "build_context")
     graph.add_edge("build_context", "evidence_decision")
     graph.add_conditional_edges(
         "evidence_decision", _route_on_decision, {"generate": "generate", "refuse": "refuse"}

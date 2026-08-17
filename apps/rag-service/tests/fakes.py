@@ -61,7 +61,7 @@ def make_answers_request(**overrides: object) -> AnswersStreamRequest:
         "knowledge_base_ids": [uuid4()],
         "query": "ST330-N 保护测控单元有哪些告警功能？",
         "history": [],
-        "retrieval_config_version": "v3",
+        "retrieval_config_version": "v4",
     }
     defaults.update(overrides)
     return AnswersStreamRequest(**defaults)  # type: ignore[arg-type]

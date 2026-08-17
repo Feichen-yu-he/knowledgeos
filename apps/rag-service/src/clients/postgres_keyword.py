@@ -63,6 +63,24 @@ WHERE c.tenant_id = $1
 LIMIT 1
 """
 
+_ENRICHMENT_SQL = """
+SELECT c.id                 AS chunk_id,
+       c.parent_chunk_id,
+       d.quality_score
+FROM document_chunks c
+JOIN documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
+WHERE c.tenant_id = $1
+  AND c.id = ANY($2::uuid[])
+"""
+
+_PARENT_CONTENT_SQL = """
+SELECT parent.id       AS parent_chunk_id,
+       parent.content  AS content
+FROM document_chunks parent
+WHERE parent.tenant_id = $1
+  AND parent.id = ANY($2::uuid[])
+"""
+
 
 class KeywordDatabaseClient:
     """The sole PostgreSQL access point for the keyword channel.
@@ -158,6 +176,70 @@ class KeywordDatabaseClient:
         if row is None:
             return None
         return map_safe_keyword_row(row, allowed_knowledge_bases=allowed_knowledge_bases)
+
+    async def fetch_chunk_enrichment(
+        self, *, tenant_id: UUID, chunk_ids: list[UUID]
+    ) -> dict[UUID, tuple[UUID | None, float | None]]:
+        """Batch-fetch ``parent_chunk_id`` and document ``quality_score`` per chunk.
+
+        Missing or malformed rows are dropped; callers treat an absent entry as
+        "no parent" and "neutral quality".
+        """
+        pool = self._pool
+        if pool is None:
+            raise RetrievalError("keyword_unavailable", "Keyword database pool is not started")
+        if not chunk_ids:
+            return {}
+        try:
+            rows = await pool.fetch(
+                _ENRICHMENT_SQL, tenant_id, [str(chunk_id) for chunk_id in chunk_ids]
+            )
+        except Exception as error:
+            raise RetrievalError("keyword_failed", "PostgreSQL chunk enrichment failed") from error
+        result: dict[UUID, tuple[UUID | None, float | None]] = {}
+        for row in rows:
+            try:
+                chunk_id = UUID(str(row["chunk_id"]))
+                parent_chunk_id = (
+                    UUID(str(row["parent_chunk_id"]))
+                    if row["parent_chunk_id"] is not None
+                    else None
+                )
+                quality_score = (
+                    float(row["quality_score"]) if row["quality_score"] is not None else None
+                )
+            except (TypeError, ValueError, KeyError):
+                continue
+            result[chunk_id] = (parent_chunk_id, quality_score)
+        return result
+
+    async def fetch_parent_contents(
+        self, *, tenant_id: UUID, parent_chunk_ids: list[UUID]
+    ) -> dict[UUID, str]:
+        """Fetch the content of parent chunks for parent-child context expansion."""
+        pool = self._pool
+        if pool is None:
+            raise RetrievalError("keyword_unavailable", "Keyword database pool is not started")
+        if not parent_chunk_ids:
+            return {}
+        try:
+            rows = await pool.fetch(
+                _PARENT_CONTENT_SQL, tenant_id, [str(pid) for pid in parent_chunk_ids]
+            )
+        except Exception as error:
+            raise RetrievalError(
+                "keyword_failed", "PostgreSQL parent content fetch failed"
+            ) from error
+        result: dict[UUID, str] = {}
+        for row in rows:
+            try:
+                parent_chunk_id = UUID(str(row["parent_chunk_id"]))
+                content = str(row["content"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            if content:
+                result[parent_chunk_id] = content
+        return result
 
 
 def map_safe_keyword_row(

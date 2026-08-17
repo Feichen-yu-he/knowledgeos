@@ -15,6 +15,7 @@ from clients.postgres_keyword import KeywordDatabaseClient
 from core.config import Settings
 from core.errors import RetrievalError
 from retrieval.context import ContextBuilder, Evidence
+from retrieval.enrichment import ChunkEnrichmentService
 from retrieval.keyword import KeywordRetrievalService
 from retrieval.reranker import Reranker
 from retrieval.service import VectorRetrievalService
@@ -53,6 +54,7 @@ class AnswersService:
         reranker: Reranker,
         provider: ChatProvider | None = None,
         keyword_db_client: KeywordDatabaseClient | None = None,
+        enrichment: ChunkEnrichmentService | None = None,
     ) -> None:
         self.settings = settings
         self.reranker = reranker
@@ -68,6 +70,7 @@ class AnswersService:
             context_builder=ContextBuilder(settings),
             provider_getter=self._get_provider,
             history_revalidator=self._revalidate_history,
+            enrichment=enrichment or ChunkEnrichmentService(settings, db_client=keyword_db_client),
         )
 
     def _get_provider(self) -> ChatProvider:

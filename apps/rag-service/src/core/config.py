@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     reranker_max_length: int = Field(default=512, ge=64, le=4096)
     reranker_top_k: int = Field(default=8, ge=1, le=50)
     rerank_candidate_limit: int = Field(default=16, ge=4, le=50)
+    parent_context_max_tokens: int = Field(default=1200, ge=0, le=8192)
     evidence_min_score: float = Field(default=0.35, ge=0.0, le=1.0)
     clarification_min_score: float = Field(default=0.15, ge=0.0, le=1.0)
     context_max_evidence: int = Field(default=5, ge=1, le=8)
@@ -57,7 +58,7 @@ class Settings(BaseSettings):
     context_history_max_evidence: int = Field(default=3, ge=0, le=8)
     prompt_version: str = "v1"
     rag_pipeline_version: str = "v1"
-    retrieval_config_version: str = "v3"
+    retrieval_config_version: str = "v4"
     llm_provider: str = "deepseek"
     llm_base_url: str = "https://api.deepseek.com"
     llm_api_key: SecretStr = SecretStr("")

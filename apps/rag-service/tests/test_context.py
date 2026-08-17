@@ -112,3 +112,22 @@ def test_context_text_contains_ids_version_and_location() -> None:
     assert "文档版本：v2" in selection.context_text
     assert "章节：第二章 / 告警配置" in selection.context_text
     assert "页码：12" in selection.context_text
+
+
+def test_parent_content_is_included_in_context() -> None:
+    parent = "父级完整章节内容：涵盖电压等级适用范围说明。"
+    scored = [ScoredCandidate(candidate=make_candidate(parent_content=parent), score=0.9)]
+    selection = ContextBuilder(settings(context_max_evidence=1)).build(scored, history_evidence=[])
+    assert "父级上下文" in selection.context_text
+    assert "父级完整章节内容" in selection.context_text
+    assert "电压等级" in selection.context_text
+
+
+def test_parent_content_is_truncated_to_budget() -> None:
+    parent = "父级内容" * 400  # well over any small budget
+    scored = [ScoredCandidate(candidate=make_candidate(parent_content=parent), score=0.9)]
+    selection = ContextBuilder(
+        settings(context_max_evidence=1, parent_context_max_tokens=50)
+    ).build(scored, history_evidence=[])
+    assert "父级内容已截断" in selection.context_text
+    assert len(selection.context_text) < len(parent)

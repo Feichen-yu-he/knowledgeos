@@ -41,6 +41,7 @@ class Evidence:
     content: str
     score: float
     source: str  # "reranked" | "history"
+    parent_content: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +97,13 @@ class ContextBuilder:
                 break
             if per_document_count.get(evidence.document_id, 0) >= _MAX_EVIDENCE_PER_DOCUMENT:
                 continue
-            if not fits(_render_evidence_block(evidence, evidence_id="")):
+            if not fits(
+                _render_evidence_block(
+                    evidence,
+                    evidence_id="",
+                    parent_max_tokens=self.settings.parent_context_max_tokens,
+                )
+            ):
                 continue
             selected.append(evidence)
             per_document_count[evidence.document_id] = (
@@ -110,7 +117,13 @@ class ContextBuilder:
             if per_document_count.get(document_id, 0) >= _MAX_EVIDENCE_PER_DOCUMENT:
                 continue
             evidence = _evidence_from_scored(item)
-            if not fits(_render_evidence_block(evidence, evidence_id="")):
+            if not fits(
+                _render_evidence_block(
+                    evidence,
+                    evidence_id="",
+                    parent_max_tokens=self.settings.parent_context_max_tokens,
+                )
+            ):
                 continue
             selected.append(evidence)
             per_document_count[document_id] = per_document_count.get(document_id, 0) + 1
@@ -120,7 +133,11 @@ class ContextBuilder:
             for index, evidence in enumerate(selected, start=1)
         ]
         context_text = "\n\n".join(
-            _render_evidence_block(evidence, evidence_id=evidence.evidence_id)
+            _render_evidence_block(
+                evidence,
+                evidence_id=evidence.evidence_id,
+                parent_max_tokens=self.settings.parent_context_max_tokens,
+            )
             for evidence in identified
         )
         return ContextSelection(
@@ -148,19 +165,38 @@ def _evidence_from_scored(item: ScoredCandidate) -> Evidence:
         content=candidate.content,
         score=item.score,
         source="reranked",
+        parent_content=candidate.parent_content,
     )
 
 
-def _render_evidence_block(evidence: Evidence, *, evidence_id: str) -> str:
+def _render_evidence_block(evidence: Evidence, *, evidence_id: str, parent_max_tokens: int) -> str:
     header = f"【证据 {evidence_id}】" if evidence_id else "【证据】"
     title = evidence.title or "无"
     section = " / ".join(evidence.section_path) if evidence.section_path else "无"
     page = str(evidence.page_number) if evidence.page_number else "无"
-    return (
-        f"{header}\n"
-        f"标题：{title}\n"
-        f"章节：{section}\n"
-        f"页码：{page}\n"
-        f"文档版本：v{evidence.document_version}\n"
-        f"内容：\n{evidence.content}"
-    )
+    lines = [
+        header,
+        f"标题：{title}",
+        f"章节：{section}",
+        f"页码：{page}",
+        f"文档版本：v{evidence.document_version}",
+        f"内容：\n{evidence.content}",
+    ]
+    if evidence.parent_content:
+        lines.append(
+            f"父级上下文：\n{_truncate_parent_content(evidence.parent_content, parent_max_tokens)}"
+        )
+    return "\n".join(lines)
+
+
+def _truncate_parent_content(parent_content: str, max_tokens: int) -> str:
+    """Cut parent content to roughly ``max_tokens`` tokens (CJK char ≈ 1 token).
+
+    A heuristic truncation, not a tokenizer: parent chunks are chapter-scale
+    Chinese text, so one token per character is a close approximation.
+    """
+    if max_tokens <= 0:
+        return ""
+    if estimate_tokens(parent_content) <= max_tokens:
+        return parent_content
+    return parent_content[:max_tokens] + "…（父级内容已截断）"
