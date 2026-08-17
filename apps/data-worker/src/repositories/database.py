@@ -42,6 +42,11 @@ class DocumentStatus(StrEnum):
     DELETED = "deleted"
 
 
+class SourceType(StrEnum):
+    UPLOAD = "upload"
+    CONNECTOR = "connector"
+
+
 class JobStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
@@ -75,11 +80,21 @@ class DocumentRecord(Base):
     original_filename: Mapped[str] = mapped_column(String(512), nullable=False)
     object_key: Mapped[str] = mapped_column(String(1024), nullable=False)
     mime_type: Mapped[str] = mapped_column(String(255), nullable=False)
-    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_type: Mapped[SourceType] = mapped_column(
+        Enum(
+            SourceType,
+            name="document_source_type",
+            native_enum=True,
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+    )
     checksum: Mapped[str] = mapped_column(String(128), nullable=False)
     failure_reason: Mapped[str | None] = mapped_column(String(2000))
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by_user_id: Mapped[UUID] = mapped_column(nullable=False)
     security_level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 

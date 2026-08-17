@@ -8,6 +8,7 @@ from qdrant_client.models import Distance, VectorParams
 from core.config import Settings
 from core.errors import ProcessingError
 from indexing.qdrant_index import QdrantIndex, build_payload
+from repositories.database import SourceType
 
 
 class Client:
@@ -15,6 +16,7 @@ class Client:
         self.exists = exists
         self.params = params
         self.created: list[dict[str, object]] = []
+        self.aliases: list[object] = []
 
     def collection_exists(self, _: str) -> bool:
         return self.exists
@@ -24,6 +26,9 @@ class Client:
 
     def get_collection(self, _: str) -> object:
         return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=self.params)))
+
+    def get_aliases(self) -> object:
+        return SimpleNamespace(aliases=self.aliases)
 
 
 class DeleteClient(Client):
@@ -58,6 +63,23 @@ async def test_incompatible_collection_refuses_startup(params: VectorParams) -> 
 
 
 @pytest.mark.asyncio
+async def test_alias_resolves_to_physical_collection() -> None:
+    client = Client(True, VectorParams(size=1024, distance=Distance.COSINE))
+    client.aliases = [SimpleNamespace(alias_name="current", collection_name="v1")]
+    index = QdrantIndex(Settings(qdrant_collection_name="current"), client=client)
+    await index.ensure_collection()  # resolves "current" -> "v1" and validates it
+
+
+@pytest.mark.asyncio
+async def test_alias_to_missing_collection_is_rejected() -> None:
+    client = Client(False)
+    client.aliases = [SimpleNamespace(alias_name="current", collection_name="v1")]
+    index = QdrantIndex(Settings(qdrant_collection_name="current"), client=client)
+    with pytest.raises(ProcessingError, match="points to missing"):
+        await index.ensure_collection()
+
+
+@pytest.mark.asyncio
 async def test_document_deletion_is_tenant_scoped_and_waits_for_qdrant() -> None:
     client = DeleteClient()
     tenant_id, document_id = uuid4(), uuid4()
@@ -79,7 +101,7 @@ class Document:
     knowledge_base_id: object = uuid4()
     id: object = uuid4()
     version: int = 1
-    source_type: str = "upload"
+    source_type: SourceType = SourceType.UPLOAD
     mime_type: str = "text/plain"
     object_key: str = "must-not-appear"
     security_level: int = 2

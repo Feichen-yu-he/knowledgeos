@@ -37,15 +37,23 @@ class QdrantIndex:
 
     async def ensure_collection(self) -> None:
         try:
-            exists = await asyncio.to_thread(self.client.collection_exists, self.collection)
+            physical = await asyncio.to_thread(self._resolve_physical_name)
+            exists = await asyncio.to_thread(self.client.collection_exists, physical)
             if not exists:
+                if physical != self.collection:
+                    # An alias points at a missing physical collection; never create a
+                    # physical collection under the alias name by accident.
+                    raise ProcessingError(
+                        "indexing_failed",
+                        f"alias {self.collection} points to missing collection {physical}",
+                    )
                 await asyncio.to_thread(
                     self.client.create_collection,
-                    collection_name=self.collection,
+                    collection_name=physical,
                     vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
                 )
                 return
-            info = await asyncio.to_thread(self.client.get_collection, self.collection)
+            info = await asyncio.to_thread(self.client.get_collection, physical)
             params = info.config.params.vectors
             if not isinstance(params, VectorParams):
                 raise ProcessingError(
@@ -62,6 +70,22 @@ class QdrantIndex:
             raise ProcessingError(
                 "indexing_failed", "Qdrant collection could not be initialized"
             ) from error
+
+    def _resolve_physical_name(self) -> str:
+        """Return the physical collection name behind ``self.collection``.
+
+        If ``self.collection`` is an alias, follow it to its physical collection;
+        otherwise treat it as a physical name.  This prevents ``ensure_collection``
+        from creating a physical collection named after an alias.
+        """
+        try:
+            response = self.client.get_aliases()
+        except Exception:
+            return self.collection
+        for alias in response.aliases:
+            if alias.alias_name == self.collection:
+                return alias.collection_name
+        return self.collection
 
     async def replace_document(
         self,
@@ -165,7 +189,7 @@ def build_payload(*, document: DocumentRecord, chunk: ChunkRecord) -> dict[str, 
         "document_version": document.version,
         "document_status": "ready",
         "security_level": document.security_level,
-        "source_type": document.source_type,
+        "source_type": document.source_type.value,
         "mime_type": document.mime_type,
         "ordinal": chunk.ordinal,
         "title": chunk.title,
