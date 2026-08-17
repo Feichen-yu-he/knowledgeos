@@ -23,7 +23,7 @@ CHUNKER_VERSION = "sprint2-parent-child-v1"
 class Chunk:
     ordinal: int
     content: str
-    search_text: str
+    search_text: str | None
     content_hash: str
     title: str | None
     section_path: list[str]
@@ -104,7 +104,9 @@ def _build_chunk(
     return Chunk(
         ordinal=ordinal,
         content=text,
-        search_text=normalize_search_text(text),
+        # Parent chunks are context-expansion units only; they carry no search_text
+        # so their tsvector stays NULL and the keyword channel never matches them.
+        search_text=None if is_parent else normalize_search_text(text),
         content_hash=hashlib.sha256(text.encode()).hexdigest(),
         title=segment.title,
         section_path=segment.section_path,
