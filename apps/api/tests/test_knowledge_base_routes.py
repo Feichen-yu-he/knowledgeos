@@ -1304,3 +1304,54 @@ async def test_document_upload_governance_metadata(
     assert document.effective_date.isoformat() == "2026-01-01"
     assert document.expiry_date is not None
     assert document.expiry_date.isoformat() == "2026-12-31"
+
+
+@pytest.mark.asyncio
+async def test_document_version_inherits_governance_metadata(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    endpoint = (
+        f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/documents"
+    )
+
+    initial_response = await knowledge_base_client.post(
+        endpoint,
+        files={"file": ("handbook.md", b"# v1", "text/markdown")},
+        data={
+            "owner": "Governance Team",
+            "effective_date": "2026-01-01",
+            "expiry_date": "2026-12-31",
+        },
+    )
+    assert initial_response.status_code == 201
+    initial_id = UUID(initial_response.json()["document"]["id"])
+    async with AsyncSessionLocal() as session:
+        initial = await session.get(Document, initial_id)
+        assert initial is not None
+        initial.status = DocumentStatus.READY
+        await session.commit()
+
+    version_response = await knowledge_base_client.post(
+        f"/api/v1/documents/{initial_id}/versions",
+        files={"file": ("handbook.md", b"# v2", "text/markdown")},
+    )
+
+    assert version_response.status_code == 201
+    replacement = version_response.json()["document"]
+    assert replacement["owner"] == "Governance Team"
+    assert replacement["effective_date"] == "2026-01-01"
+    assert replacement["expiry_date"] == "2026-12-31"
+
+    async with AsyncSessionLocal() as session:
+        persisted = await session.get(Document, UUID(replacement["id"]))
+    assert persisted is not None
+    assert persisted.owner == "Governance Team"
+    assert persisted.effective_date is not None
+    assert persisted.effective_date.isoformat() == "2026-01-01"
+    assert persisted.expiry_date is not None
+    assert persisted.expiry_date.isoformat() == "2026-12-31"

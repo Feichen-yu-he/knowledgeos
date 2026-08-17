@@ -28,6 +28,7 @@ from modules.identity.models import Role, User, UserRole, UserStatus
 from modules.knowledge_base.models import KnowledgeBase, KnowledgeBaseStatus
 from modules.tenant.models import Tenant, TenantStatus
 from repositories.session import AsyncSessionLocal, dispose_engine
+from services.lineage import _build_lineage_citation
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,3 +334,27 @@ async def test_lineage_cross_tenant_returns_404(
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Message not found"}
+
+
+def test_lineage_citation_falls_back_when_chunk_missing() -> None:
+    """A missing chunk/document degrades to the citation snapshot without erroring."""
+    citation = MessageCitation(
+        tenant_id=uuid4(),
+        message_id=uuid4(),
+        evidence_id="E1",
+        document_id=uuid4(),
+        chunk_id=uuid4(),
+        document_version=1,
+        chunk_content_snapshot="frozen chunk text",
+    )
+
+    result = _build_lineage_citation(citation, chunk=None, document=None, parent_chunks={})
+
+    assert result.chunk.chunk_available is False
+    assert result.chunk.content == "frozen chunk text"
+    assert result.chunk.parent_chunk_id is None
+    assert result.chunk.processing.parser_version is None
+    assert result.chunk.processing.chunker_version is None
+    assert result.chunk.processing.embedding_model_version is None
+    assert result.document is None
+    assert result.parent_chunk is None

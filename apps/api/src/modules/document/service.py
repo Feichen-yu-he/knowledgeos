@@ -263,7 +263,11 @@ async def create_document_version(
     if not _can_upload(current_user=current_user, member_role=member_role):
         raise KnowledgeBaseForbiddenError
 
-    owner = _normalize_governance_owner(owner)
+    # Governance metadata is inherited from the current version unless the request
+    # supplies a value (or an explicit blank owner, which clears it).
+    owner = source.owner if owner is None else _normalize_governance_owner(owner)
+    effective_date = source.effective_date if effective_date is None else effective_date
+    expiry_date = source.expiry_date if expiry_date is None else expiry_date
     _validate_governance_dates(effective_date, expiry_date)
 
     if not source.is_current:

@@ -100,8 +100,8 @@ async def get_message_lineage(
         citations=[
             _build_lineage_citation(
                 citation,
-                chunk=chunks[citation.chunk_id],
-                document=documents[citation.document_id],
+                chunk=chunks.get(citation.chunk_id),
+                document=documents.get(citation.document_id),
                 parent_chunks=parent_chunks,
             )
             for citation in citations
@@ -112,22 +112,36 @@ async def get_message_lineage(
 def _build_lineage_citation(
     citation: MessageCitation,
     *,
-    chunk: DocumentChunk,
-    document: Document,
+    chunk: DocumentChunk | None,
+    document: Document | None,
     parent_chunks: dict[UUID, DocumentChunk],
 ) -> LineageCitation:
-    parent_chunk = None
-    if chunk.parent_chunk_id is not None:
-        parent = parent_chunks.get(chunk.parent_chunk_id)
-        if parent is not None:
-            parent_chunk = _to_lineage_chunk(parent)
+    if chunk is None:
+        chunk_dto = LineageChunk(
+            chunk_id=citation.chunk_id,
+            content=citation.chunk_content_snapshot,
+            parent_chunk_id=None,
+            processing=LineageProcessingVersions(
+                parser_version=None, chunker_version=None, embedding_model_version=None
+            ),
+            chunk_available=False,
+        )
+        parent_chunk = None
+    else:
+        chunk_dto = _to_lineage_chunk(chunk)
+        parent_chunk = None
+        if chunk.parent_chunk_id is not None:
+            parent = parent_chunks.get(chunk.parent_chunk_id)
+            if parent is not None:
+                parent_chunk = _to_lineage_chunk(parent)
+
     return LineageCitation(
         evidence_id=citation.evidence_id,
         document_version=citation.document_version,
         section_path=citation.section_path,
         page_number=citation.page_number,
-        document=_to_lineage_document(document),
-        chunk=_to_lineage_chunk(chunk),
+        document=_to_lineage_document(document) if document is not None else None,
+        chunk=chunk_dto,
         parent_chunk=parent_chunk,
     )
 

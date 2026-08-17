@@ -27,6 +27,7 @@ class LineageChunk(BaseModel):
     content: str
     parent_chunk_id: UUID | None
     processing: LineageProcessingVersions
+    chunk_available: bool = True
 
 
 class LineageDocument(BaseModel):
@@ -47,7 +48,7 @@ class LineageCitation(BaseModel):
     document_version: int
     section_path: list[str] | None
     page_number: int | None
-    document: LineageDocument
+    document: LineageDocument | None
     chunk: LineageChunk
     parent_chunk: LineageChunk | None
 

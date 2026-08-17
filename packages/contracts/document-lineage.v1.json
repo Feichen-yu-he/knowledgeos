@@ -218,7 +218,15 @@
             "minimum": 1
           },
           "document": {
-            "$ref": "#/components/schemas/LineageDocument"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LineageDocument"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the source document row is no longer available."
           },
           "chunk": {
             "$ref": "#/components/schemas/LineageChunk"
@@ -303,7 +311,8 @@
           "chunk_id",
           "content",
           "parent_chunk_id",
-          "processing"
+          "processing",
+          "chunk_available"
         ],
         "properties": {
           "chunk_id": {
@@ -322,6 +331,10 @@
           },
           "processing": {
             "$ref": "#/components/schemas/LineageProcessingVersions"
+          },
+          "chunk_available": {
+            "type": "boolean",
+            "description": "False when the live chunk row is gone and content falls back to the citation snapshot."
           }
         }
       },
