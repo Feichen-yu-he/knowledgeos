@@ -125,3 +125,45 @@ def test_status_classification_table() -> None:
 def test_provider_build_fails_fast_without_api_key() -> None:
     with pytest.raises(RetrievalError, match="LLM_API_KEY"):
         build_chat_provider(Settings(rag_internal_service_token="test"))
+
+
+def complete_body(content: str) -> str:
+    return json.dumps({"choices": [{"message": {"content": content}}]})
+
+
+async def complete(provider: DeepSeekChatProvider) -> str:
+    return await provider.complete(
+        messages=[{"role": "user", "content": "问题"}],
+        max_output_tokens=256,
+        temperature=0.0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_complete_returns_full_message_content() -> None:
+    provider = make_provider(body=complete_body("标准化查询"))
+    assert await complete(provider) == "标准化查询"
+
+
+@pytest.mark.asyncio
+async def test_complete_non_200_is_classified() -> None:
+    provider = make_provider(status_code=401, body="unauthorized")
+    with pytest.raises(ProviderError) as error:
+        await complete(provider)
+    assert error.value.category == ProviderErrorCategory.AUTH
+
+
+@pytest.mark.asyncio
+async def test_complete_malformed_payload_is_contract_error() -> None:
+    provider = make_provider(body="not-json")
+    with pytest.raises(ProviderError) as error:
+        await complete(provider)
+    assert error.value.category == ProviderErrorCategory.CONTRACT
+
+
+@pytest.mark.asyncio
+async def test_complete_missing_content_is_contract_error() -> None:
+    provider = make_provider(body=json.dumps({"choices": [{"message": {}}]}))
+    with pytest.raises(ProviderError) as error:
+        await complete(provider)
+    assert error.value.category == ProviderErrorCategory.CONTRACT

@@ -52,19 +52,22 @@ class Settings(BaseSettings):
     rerank_candidate_limit: int = Field(default=16, ge=4, le=50)
     parent_context_max_tokens: int = Field(default=1200, ge=0, le=8192)
     evidence_min_score: float = Field(default=0.35, ge=0.0, le=1.0)
+    sensitive_evidence_min_score: float = Field(default=0.55, ge=0.0, le=1.0)
     clarification_min_score: float = Field(default=0.15, ge=0.0, le=1.0)
     context_max_evidence: int = Field(default=5, ge=1, le=8)
     context_max_tokens: int = Field(default=6000, ge=1, le=32_768)
     context_history_max_evidence: int = Field(default=3, ge=0, le=8)
     prompt_version: str = "v1"
+    query_rewrite_prompt_version: str = "v1"
     rag_pipeline_version: str = "v1"
-    retrieval_config_version: str = "v5"
+    retrieval_config_version: str = "v6"
     llm_provider: str = "deepseek"
     llm_base_url: str = "https://api.deepseek.com"
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = "deepseek-chat"
     llm_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
     llm_max_output_tokens: int = Field(default=1024, ge=64, le=8192)
+    llm_query_rewrite_max_tokens: int = Field(default=256, ge=64, le=1024)
     llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     llm_history_max_messages: int = Field(default=6, ge=0, le=8)
 

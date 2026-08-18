@@ -511,7 +511,7 @@ async def test_stream_completed_relays_sse_and_persists(
     assert fake.calls[0]["knowledge_base_ids"] == [conversation_test_data.member_knowledge_base_id]
     assert fake.calls[0]["actor_user_id"] == conversation_test_data.member_user_id
     assert fake.calls[0]["actor_security_level"] == 1
-    assert fake.calls[0]["retrieval_config_version"] == "v5"
+    assert fake.calls[0]["retrieval_config_version"] == "v6"
 
     async with AsyncSessionLocal() as session:
         assistant = await session.scalar(

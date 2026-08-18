@@ -69,6 +69,7 @@ class KeywordRetrievalService:
         knowledge_base_ids: list[UUID],
         query: str,
         security_level: int,
+        extra_terms: list[str] | None = None,
     ) -> KeywordExecution:
         started = perf_counter()
         if not knowledge_base_ids:
@@ -76,7 +77,9 @@ class KeywordRetrievalService:
         if not self.enabled:
             return KeywordExecution(candidates=[], database_ms=0.0, outcome="disabled")
         tsquery_text = build_keyword_tsquery_text(
-            query, max_tokens=self.settings.keyword_query_max_tokens
+            query,
+            max_tokens=self.settings.keyword_query_max_tokens,
+            extra_terms=extra_terms,
         )
         if tsquery_text is None:
             return KeywordExecution(

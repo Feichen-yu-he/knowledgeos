@@ -49,6 +49,7 @@ from retrieval.candidates import (
 from retrieval.context import ContextBuilder, ContextSelection, Evidence
 from retrieval.enrichment import ChunkEnrichmentService
 from retrieval.keyword import KeywordRetrievalService
+from retrieval.query_understanding import QueryUnderstanding, QueryUnderstandingService
 from retrieval.reranker import Reranker
 from retrieval.service import RetrievalExecution, VectorRetrievalService
 
@@ -64,6 +65,11 @@ class AnswersState(TypedDict, total=False):
     decision: str  # continue | refuse | generate | completed
     refusal_type: str
     refusal_message: str
+    rewritten_query: str
+    query_risk: str  # normal | sensitive
+    query_complexity: str  # simple | multi-hop
+    needs_clarification: bool
+    expanded_terms: list[str]
     keyword_candidates: list[Candidate]
     vector_candidates: list[Candidate]
     degradation_reasons: list[str]
@@ -106,6 +112,7 @@ def build_answers_graph(
     provider_getter: Callable[[], ChatProvider],
     history_revalidator: Callable[[AnswersStreamRequest], Awaitable[list[Evidence]]],
     enrichment: ChunkEnrichmentService,
+    query_understanding: QueryUnderstandingService,
 ) -> Any:
     """Compile the one-way answer pipeline graph bound to the given services."""
     graph = StateGraph(AnswersState)
@@ -120,17 +127,30 @@ def build_answers_graph(
             }
         return {"decision": "continue"}
 
+    async def query_understand(state: AnswersState) -> dict[str, Any]:
+        request = state["request"]
+        understanding: QueryUnderstanding = await query_understanding.understand(request)
+        return {
+            "decision": "continue",
+            "rewritten_query": understanding.rewritten_query,
+            "query_risk": understanding.risk,
+            "query_complexity": understanding.complexity,
+            "needs_clarification": understanding.needs_clarification,
+            "expanded_terms": understanding.expanded_terms,
+        }
+
     async def retrieve_parallel(state: AnswersState, config: RunnableConfig) -> dict[str, Any]:
         request = state["request"]
         emit = _emitter(config)
         await emit("status", StatusData(stage="retrieving"))
         reasons = list(state.get("degradation_reasons", []))
         started = perf_counter()
+        query = state.get("rewritten_query", request.query)
         vector_request = RetrievalRequest(
             trace_id=request.trace_id,
             actor=request.actor,
             knowledge_base_ids=request.knowledge_base_ids,
-            query=request.query,
+            query=query,
             top_k=settings.vector_retrieval_top_k,
         )
         vector_future = asyncio.create_task(vector_retriever.retrieve(vector_request))
@@ -138,8 +158,9 @@ def build_answers_graph(
             keyword_retriever.retrieve(
                 tenant_id=request.actor.tenant_id,
                 knowledge_base_ids=request.knowledge_base_ids,
-                query=request.query,
+                query=query,
                 security_level=request.actor.security_level,
+                extra_terms=state.get("expanded_terms", []),
             )
         )
         vector_execution, keyword_execution = await asyncio.gather(
@@ -336,7 +357,13 @@ def build_answers_graph(
         if not state.get("reranker_healthy", True):
             return {"decision": "generate"}
         top_score = state["reranked"][0].score
-        if top_score >= settings.evidence_min_score:
+        # Sensitive topics raise the evidence bar before a confident answer.
+        threshold = (
+            settings.sensitive_evidence_min_score
+            if state.get("query_risk") == "sensitive"
+            else settings.evidence_min_score
+        )
+        if top_score >= threshold:
             return {"decision": "generate"}
         if top_score >= settings.clarification_min_score:
             return {
@@ -484,6 +511,7 @@ def build_answers_graph(
         return {"decision": "refused"}
 
     graph.add_node("authorize_scope", authorize_scope)
+    graph.add_node("query_understand", query_understand)
     graph.add_node("retrieve_parallel", retrieve_parallel)
     graph.add_node("enrich", enrich)
     graph.add_node("fuse", fuse)
@@ -496,8 +524,9 @@ def build_answers_graph(
     graph.add_node("refuse", refuse)
     graph.add_edge(START, "authorize_scope")
     graph.add_conditional_edges(
-        "authorize_scope", _route_on_decision, {"continue": "retrieve_parallel", "refuse": "refuse"}
+        "authorize_scope", _route_on_decision, {"continue": "query_understand", "refuse": "refuse"}
     )
+    graph.add_edge("query_understand", "retrieve_parallel")
     graph.add_conditional_edges(
         "retrieve_parallel", _route_on_decision, {"continue": "enrich", "refuse": "refuse"}
     )

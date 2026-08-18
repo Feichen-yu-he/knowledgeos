@@ -58,6 +58,7 @@ def make_service(
     *,
     vector_chunks=None,
     keyword_candidates=None,
+    keyword_retriever: FakeKeywordRetriever | None = None,
     vector_error: bool = False,
     keyword_error: bool = False,
     keyword_disabled: bool = False,
@@ -69,7 +70,8 @@ def make_service(
     return AnswersService(
         settings,
         vector_retriever=FakeVectorRetriever(vector_chunks, error=vector_error),
-        keyword_retriever=FakeKeywordRetriever(
+        keyword_retriever=keyword_retriever
+        or FakeKeywordRetriever(
             keyword_candidates,
             error=keyword_error,
             disabled=keyword_disabled,
@@ -539,3 +541,52 @@ async def test_parent_expansion_is_absent_without_parent_link() -> None:
     assert CompletedData.model_validate(data).result_type == "answered"
     user_prompt = provider.messages[-1]["content"]
     assert "父级上下文" not in user_prompt
+
+
+@pytest.mark.asyncio
+async def test_sensitive_query_raises_evidence_threshold() -> None:
+    # score 0.4 is above the normal threshold (0.35) but below the sensitive
+    # threshold (0.55), so a sensitive query must not generate.
+    reranker = FakeReranker(scores=[0.4])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        reranker=reranker,
+    )
+    request = make_answers_request(query="这份合同的薪酬待遇是多少？")
+    summary, collector, _ = await run(service, request)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+
+
+@pytest.mark.asyncio
+async def test_normal_query_uses_lower_evidence_threshold() -> None:
+    reranker = FakeReranker(scores=[0.4])
+    provider = FakeChatProvider(["结论成立 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        reranker=reranker,
+        provider=provider,
+    )
+    request = make_answers_request(query="ST330-N 有哪些告警功能？")
+    summary, collector, _ = await run(service, request)
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    assert CompletedData.model_validate(data).result_type == "answered"
+
+
+@pytest.mark.asyncio
+async def test_query_expansion_terms_reach_keyword_channel() -> None:
+    keyword = FakeKeywordRetriever([make_candidate()])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        keyword_retriever=keyword,
+        provider=FakeChatProvider(["结论成立 [E1]"]),
+    )
+    await run(service, make_answers_request(query="ST330-N 有哪些告警功能？"))
+    assert keyword.last_extra_terms is not None
+    assert "st330n" in keyword.last_extra_terms
+    assert "报警" in keyword.last_extra_terms

@@ -61,7 +61,7 @@ def make_answers_request(**overrides: object) -> AnswersStreamRequest:
         "knowledge_base_ids": [uuid4()],
         "query": "ST330-N 保护测控单元有哪些告警功能？",
         "history": [],
-        "retrieval_config_version": "v5",
+        "retrieval_config_version": "v6",
     }
     defaults.update(overrides)
     return AnswersStreamRequest(**defaults)  # type: ignore[arg-type]
@@ -122,6 +122,8 @@ class FakeKeywordRetriever:
         self.history_evidence = history_evidence or []
         self.retrieve_calls = 0
         self.revalidate_calls = 0
+        self.last_query: str | None = None
+        self.last_extra_terms: list[str] | None = None
 
     async def retrieve(
         self,
@@ -130,8 +132,11 @@ class FakeKeywordRetriever:
         knowledge_base_ids: list[UUID],
         query: str,
         security_level: int = 1,
+        extra_terms: list[str] | None = None,
     ) -> KeywordExecution:
         self.retrieve_calls += 1
+        self.last_query = query
+        self.last_extra_terms = extra_terms
         if self.error:
             raise RetrievalError("keyword_failed", "fake keyword failure")
         outcome = "disabled" if self.disabled else ("success" if self.candidates else "empty")
@@ -156,10 +161,12 @@ class FakeChatProvider:
         *,
         error: ProviderErrorCategory | None = None,
         error_message: str = "fake provider failure",
+        complete_result: str | None = None,
     ) -> None:
         self.chunks = chunks or []
         self.error = error
         self.error_message = error_message
+        self.complete_result = complete_result
         self.messages: list[ChatMessage] = []
 
     @property
@@ -177,6 +184,14 @@ class FakeChatProvider:
             raise ProviderError(self.error, self.error_message)
         for chunk in self.chunks:
             yield chunk
+
+    async def complete(
+        self, *, messages: list[ChatMessage], max_output_tokens: int, temperature: float
+    ) -> str:
+        self.messages = messages
+        if self.error is not None:
+            raise ProviderError(self.error, self.error_message)
+        return self.complete_result if self.complete_result is not None else ""
 
 
 @dataclass

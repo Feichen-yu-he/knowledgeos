@@ -91,3 +91,22 @@ def test_tsquery_respects_token_cap() -> None:
     assert tsquery is not None
     extracted = re.findall(r"[^()&|\s]+", tsquery)
     assert len(extracted) == 16
+
+
+def test_tsquery_appends_extra_terms_to_or_group() -> None:
+    tsquery = build_keyword_tsquery_text("告警功能", max_tokens=32, extra_terms=["报警", "预警"])
+    assert tsquery is not None
+    assert "报警" in tsquery
+    assert "预警" in tsquery
+
+
+def test_tsquery_extra_terms_do_not_create_anchors() -> None:
+    tsquery = build_keyword_tsquery_text("保护功能", max_tokens=32, extra_terms=["st330n"])
+    assert tsquery is not None
+    # st330n is an identifier-shaped token but must stay in the OR group, not an anchor.
+    assert tsquery == "(保护 | 功能 | st330n)"
+
+
+def test_tsquery_extra_terms_are_deduplicated() -> None:
+    tsquery = build_keyword_tsquery_text("告警", max_tokens=32, extra_terms=["报警", "告警"])
+    assert tsquery == "(告警 | 报警)"

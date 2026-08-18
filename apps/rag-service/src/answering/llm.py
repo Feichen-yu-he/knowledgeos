@@ -20,7 +20,7 @@ class ChatMessage(TypedDict):
 
 
 class ChatProvider(Protocol):
-    """Streaming chat abstraction isolating model, endpoint, key, and error taxonomy."""
+    """Chat abstraction isolating model, endpoint, key, and error taxonomy."""
 
     @property
     def model(self) -> str: ...
@@ -34,6 +34,14 @@ class ChatProvider(Protocol):
         max_output_tokens: int,
         temperature: float,
     ) -> AsyncIterator[str]: ...
+
+    async def complete(
+        self,
+        *,
+        messages: list[ChatMessage],
+        max_output_tokens: int,
+        temperature: float,
+    ) -> str: ...
 
 
 def _classify_http_status(status_code: int) -> ProviderErrorCategory:
@@ -74,6 +82,50 @@ class DeepSeekChatProvider:
         # This pipeline uses constrained inline citation markers ([E1]) plus
         # server-side validation instead of provider structured outputs.
         return False
+
+    async def complete(
+        self,
+        *,
+        messages: list[ChatMessage],
+        max_output_tokens: int,
+        temperature: float,
+    ) -> str:
+        """One non-streaming completion; returns the full assistant text."""
+        client = self._make_client()
+        try:
+            response = await client.post(
+                "/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model,
+                    "messages": messages,
+                    "max_tokens": max_output_tokens,
+                    "temperature": temperature,
+                    "stream": False,
+                },
+            )
+            if response.status_code != 200:
+                raise ProviderError(
+                    _classify_http_status(response.status_code),
+                    f"chat completions returned status {response.status_code}",
+                )
+            try:
+                payload = response.json()
+            except ValueError as error:
+                raise ProviderError(
+                    ProviderErrorCategory.CONTRACT, "malformed completion payload"
+                ) from error
+            return _extract_message_content(payload)
+        except ProviderError:
+            raise
+        except httpx.TimeoutException as error:
+            raise ProviderError(
+                ProviderErrorCategory.TIMEOUT, "upstream request timed out"
+            ) from error
+        except httpx.HTTPError as error:
+            raise ProviderError(
+                ProviderErrorCategory.UPSTREAM_5XX, "upstream transport failure"
+            ) from error
 
     async def stream_chat(
         self,
@@ -145,6 +197,20 @@ def _extract_delta_text(event: Any) -> str | None:
         return None
     content = delta.get("content")
     return content if isinstance(content, str) else None
+
+
+def _extract_message_content(event: Any) -> str:
+    """Extract the assistant text from a non-streaming completion response."""
+    if not isinstance(event, dict):
+        raise ProviderError(ProviderErrorCategory.CONTRACT, "malformed completion payload")
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ProviderError(ProviderErrorCategory.CONTRACT, "completion has no choices")
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise ProviderError(ProviderErrorCategory.CONTRACT, "completion has no message content")
+    return content
 
 
 def build_chat_provider(

@@ -116,13 +116,19 @@ def normalize_search_text(text: str) -> str:
     return " ".join(token for token in tokens if _VALID_TOKEN_PATTERN.fullmatch(token))
 
 
-def build_keyword_tsquery_text(query: str, *, max_tokens: int) -> str | None:
+def build_keyword_tsquery_text(
+    query: str, *, max_tokens: int, extra_terms: list[str] | None = None
+) -> str | None:
     """Build a ``to_tsquery('simple', ...)`` expression with anchored-OR semantics.
 
     Identifier tokens (``[a-z0-9]+``, e.g. model numbers and error codes) are
     strong anchors and are AND-ed; every other (CJK) token is OR-ed inside one
     group. A query with only anchors is fully AND-ed; a query with no anchors is
     fully OR-ed.
+
+    ``extra_terms`` are expansion aliases (already normalized) appended to the OR
+    group; they must never reach the vector channel. They do not create new
+    anchors.
 
     Tokens come from :func:`normalize_search_text`, which keeps only ``[a-z0-9]``
     and CJK characters — none of which are ``to_tsquery`` operator characters —
@@ -136,10 +142,25 @@ def build_keyword_tsquery_text(query: str, *, max_tokens: int) -> str | None:
     ]
     if not tokens:
         return None
-    if len(tokens) > max_tokens:
-        tokens = tokens[:max_tokens]
+    # Anchors come only from the original query tokens; expansion terms are
+    # appended to the OR group so identifier-shaped aliases (e.g. "st330n")
+    # never become AND anchors.
     anchors = [token for token in tokens if _IDENTIFIER_PATTERN.fullmatch(token)]
     others = [token for token in tokens if not _IDENTIFIER_PATTERN.fullmatch(token)]
+    if extra_terms:
+        seen = set(tokens)
+        for term in extra_terms:
+            for token in normalize_search_text(term).split():
+                if token and token not in seen:
+                    others.append(token)
+                    seen.add(token)
+    if len(anchors) + len(others) > max_tokens:
+        budget = max_tokens - len(anchors)
+        if budget <= 0:
+            anchors = anchors[:max_tokens]
+            others = []
+        else:
+            others = others[:budget]
     clauses: list[str] = list(anchors)
     if others:
         clauses.append("(" + " | ".join(others) + ")")
