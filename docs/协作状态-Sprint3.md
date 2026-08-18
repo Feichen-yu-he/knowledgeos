@@ -1,0 +1,51 @@
+# KnowledgeOS Sprint 3（第四阶段）协作状态
+
+> 本文件是 Sprint 3 多窗口协作的唯一权威状态文件，**仅主控窗口可修改**。
+> 基线：2026-08-17（基线 commit `c3761e2`）。Sprint 1/2 协作状态见 `docs/协作状态.md`、`docs/协作状态-Sprint2.md`。
+> 阶段定位：RAG Engine 深化——补齐 Query 理解与优化 + 答案可信度控制。
+
+## 1. 契约与迁移基线
+
+| 工件 | 内容 | 状态 |
+| --- | --- | --- |
+| 迁移 | 本阶段无新迁移（P2-2 人工审核标记如需落库，另行评估） | 无需 |
+| `rag-answers-stream.v2` | 现有契约（actor.security_level），P0 沿用 | 冻结 |
+| `rag-answers-stream.v3` | 待发：completed 事件加 `confidence`（high/medium/low），P1 需要 | 待 A 窗口提案后主控发 |
+
+## 2. 窗口分工与文件所有权
+
+| 文件/目录 | 主控 | A RAG | B API | C Web |
+| --- | --- | --- | --- | --- |
+| `apps/rag-service/src/**`、`tests/**` | 读 | **写（本阶段主力）** | 读 | — |
+| `apps/api/src/**`（历史/审核标记） | 读 | 读 | **写** | 读 |
+| `apps/web/src/**`（置信度展示） | 读 | — | 读 | **写** |
+| `docs/**`、`packages/contracts/**` | **写** | 读 | 读 | 读 |
+
+## 3. 工作包与窗口分配
+
+| 工作包 | 内容 | 窗口 |
+| --- | --- | --- |
+| P0-1 Query Rewrite | 指代消解 + 口语化改写 + 术语统一 + 多轮依赖（LLM 预处理） | A |
+| P0-2 Query Classification | 意图/风险分类 → Retrieval Plan | A |
+| P0-3 Query Expansion | 同义词/别名扩展（规则优先） | A |
+| P1-1 置信度评分 | evidence_decision 输出 confidence（high/medium/low） | A |
+| P1-2 条件化回答 | 中置信 → 明确适用条件/限制 | A |
+| P2-1 Claim-Evidence Validation | 绝对化措辞逐条验证引用 | A |
+| P2-2 人工审核路径 | 高风险问题标记 + 接口 | B |
+| Query 理解评测集 | 口语化/指代/术语/多条件样本 | 主控（E2E） |
+
+## 4. 待决策区
+
+| # | 事项 | 提出方 | 建议/选项 | 状态 |
+| --- | --- | --- | --- | --- |
+| F1 | Query Rewrite 的 LLM 调用策略 | 主控 | 每次请求都 rewrite（+1 调用）vs 仅检测到指代/歧义时才 rewrite（省成本但需先分类） | 待 A 窗口方案 |
+| F2 | confidence 是否进 completed 事件 | 主控 | 进（契约 v3，前端可展示）vs 不进（仅日志） | 建议进，P1 提案 |
+| F3 | Query Expansion 术语词典来源 | 主控 | 内置静态词典 vs 从知识库元数据提取 vs LLM 生成 | 待 A 窗口方案 |
+| F4 | 人工审核标记存储 | 主控 | messages 加 needs_review 标志 vs 独立审核队列表 | 待 B 窗口方案 |
+
+## 5. 集成记录表
+
+| 日期 | 工件/事件 | 说明 | 窗口 | 状态 |
+| --- | --- | --- | --- | --- |
+| 2026-08-17 | Sprint 3 基线 | 技术方案 `c3761e2` | 主控 | 完成 |
+| — | P0-1..P0-3 Query 理解 | query_understanding 节点 | A | 待开工 |
