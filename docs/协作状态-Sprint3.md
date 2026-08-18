@@ -38,9 +38,9 @@
 
 | # | 事项 | 提出方 | 建议/选项 | 状态 |
 | --- | --- | --- | --- | --- |
-| F1 | Query Rewrite 的 LLM 调用策略 | 主控 | 每次请求都 rewrite（+1 调用）vs 仅检测到指代/歧义时才 rewrite（省成本但需先分类） | 待 A 窗口方案 |
+| F1 | Query Rewrite 的 LLM 调用策略 | 主控 | 每次请求都 rewrite（+1 调用）vs 仅检测到指代/歧义时才 rewrite | **已定：条件 rewrite**——有历史/指代词（那/它/这个/该/其/此/这）才调 LLM，单轮清晰 query 零额外成本 |
 | F2 | confidence 是否进 completed 事件 | 主控 | 进（契约 v3，前端可展示）vs 不进（仅日志） | 建议进，P1 提案 |
-| F3 | Query Expansion 术语词典来源 | 主控 | 内置静态词典 vs 从知识库元数据提取 vs LLM 生成 | 待 A 窗口方案 |
+| F3 | Query Expansion 术语词典来源 | 主控 | 内置静态词典 vs 知识库元数据提取 vs LLM 生成 | **已定：静态词典**——token 序列→别名序列（6 条机制验证），扩展词只进 keyword OR 组；完整词典由 E2E 评测集驱动补充 |
 | F4 | 人工审核标记存储 | 主控 | messages 加 needs_review 标志 vs 独立审核队列表 | 待 B 窗口方案 |
 
 ## 5. 集成记录表
