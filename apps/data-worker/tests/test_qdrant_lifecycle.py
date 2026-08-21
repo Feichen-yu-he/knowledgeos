@@ -29,11 +29,17 @@ class FakeQdrantClient:
         self.total_count_error: Exception | None = None
         self.version_count_error: Exception | None = None
         self.alias_readback_target: str | None = None
+        self.alias_update_error_before_mutation: Exception | None = None
+        self.alias_update_error_after_mutation: Exception | None = None
+        self.alias_readback_error: Exception | None = None
+        self.alias_operations: list[list[object]] = []
 
     def get_aliases(self) -> object:
         self.events.append("get_aliases")
         if self.aliases_error is not None:
             raise self.aliases_error
+        if self.alias_operations and self.alias_readback_error is not None:
+            raise self.alias_readback_error
         return SimpleNamespace(
             aliases=[
                 SimpleNamespace(alias_name=alias, collection_name=collection)
@@ -90,6 +96,9 @@ class FakeQdrantClient:
 
     def update_collection_aliases(self, change_aliases_operations: list[object]) -> None:
         self.events.append("update_collection_aliases")
+        self.alias_operations.append(change_aliases_operations)
+        if self.alias_update_error_before_mutation is not None:
+            raise self.alias_update_error_before_mutation
         for operation in change_aliases_operations:
             if isinstance(operation, DeleteAliasOperation):
                 self.aliases.pop(operation.delete_alias.alias_name, None)
@@ -98,6 +107,8 @@ class FakeQdrantClient:
                 self.aliases[create.alias_name] = (
                     self.alias_readback_target or create.collection_name
                 )
+        if self.alias_update_error_after_mutation is not None:
+            raise self.alias_update_error_after_mutation
 
 
 def collection_info(params: VectorParams) -> object:
@@ -122,6 +133,34 @@ def add_expected_collection(client: FakeQdrantClient) -> None:
 
 def add_correct_alias(client: FakeQdrantClient) -> None:
     client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v1"
+
+
+def v2_settings() -> Settings:
+    return Settings(
+        qdrant_expected_physical_collection_name="knowledgeos-bge-m3-v2",
+        embedding_model_version="bge-m3-v2",
+    )
+
+
+def add_switch_collections(
+    client: FakeQdrantClient,
+    *,
+    source_points: int = 1,
+    target_points: int = 1,
+    target_version_points: int | None = None,
+) -> None:
+    add_expected_collection(client)
+    add_collection(
+        client,
+        "knowledgeos-bge-m3-v2",
+        VectorParams(size=1024, distance=Distance.COSINE),
+    )
+    client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v1"
+    client.total_counts["knowledgeos-bge-m3-v1"] = source_points
+    client.total_counts["knowledgeos-bge-m3-v2"] = target_points
+    client.version_counts[("knowledgeos-bge-m3-v2", "bge-m3-v2")] = (
+        target_points if target_version_points is None else target_version_points
+    )
 
 
 def assert_indexing_failure(error: ProcessingError, fragment: str) -> None:
@@ -436,3 +475,181 @@ async def test_init_rejects_alias_readback_mismatch() -> None:
         raised.value, "Alias readback does not match configured physical collection"
     )
     assert client.events[-2:] == ["get_aliases", "get_collections"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["missing_alias", "missing_source"])
+async def test_switch_requires_existing_alias_and_source_collection(state: str) -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    if state == "missing_alias":
+        client.aliases.clear()
+    else:
+        client.collections.pop("knowledgeos-bge-m3-v1")
+        client.collection_info.pop("knowledgeos-bge-m3-v1")
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert_processing_failure(raised.value, "rebuild_failed", "Qdrant Alias source")
+    assert client.alias_operations == []
+
+
+@pytest.mark.asyncio
+async def test_switch_target_must_equal_configured_physical_name() -> None:
+    client = FakeQdrantClient()
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v3")
+
+    assert_processing_failure(
+        raised.value,
+        "rebuild_failed",
+        "switch target does not match configured physical collection",
+    )
+    assert client.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_target", ["schema", "payload_version"])
+async def test_switch_prevalidates_target_schema_and_payload_version(
+    invalid_target: str,
+) -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    if invalid_target == "schema":
+        add_collection(
+            client,
+            "knowledgeos-bge-m3-v2",
+            VectorParams(size=768, distance=Distance.DOT),
+        )
+    else:
+        client.version_counts[("knowledgeos-bge-m3-v2", "bge-m3-v2")] = 0
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert_processing_failure(raised.value, "rebuild_failed", "Qdrant collection")
+    assert client.alias_operations == []
+
+
+@pytest.mark.asyncio
+async def test_nonempty_source_cannot_switch_to_empty_target() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client, source_points=1, target_points=0)
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert_processing_failure(
+        raised.value,
+        "rebuild_failed",
+        "non-empty Alias source cannot switch to empty target",
+    )
+    assert client.aliases["knowledgeos-bge-m3-current"] == "knowledgeos-bge-m3-v1"
+    assert client.alias_operations == []
+
+
+@pytest.mark.asyncio
+async def test_already_on_valid_target_is_idempotent() -> None:
+    client = FakeQdrantClient()
+    add_collection(
+        client,
+        "knowledgeos-bge-m3-v2",
+        VectorParams(size=1024, distance=Distance.COSINE),
+    )
+    client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v2"
+    client.total_counts["knowledgeos-bge-m3-v2"] = 2
+    client.version_counts[("knowledgeos-bge-m3-v2", "bge-m3-v2")] = 2
+
+    await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v2"}
+    assert client.alias_operations == []
+    assert len(client.count_filters) == 3
+    assert client.count_filters[-1] is not None
+
+
+@pytest.mark.asyncio
+async def test_switch_updates_alias_once_and_reads_back_requested_target() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+
+    await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v2"}
+    assert len(client.alias_operations) == 1
+    operations = client.alias_operations[0]
+    assert len(operations) == 2
+    assert isinstance(operations[0], DeleteAliasOperation)
+    assert operations[0].delete_alias.alias_name == "knowledgeos-bge-m3-current"
+    assert isinstance(operations[1], CreateAliasOperation)
+    assert operations[1].create_alias.alias_name == "knowledgeos-bge-m3-current"
+    assert operations[1].create_alias.collection_name == "knowledgeos-bge-m3-v2"
+    assert client.events.count("get_aliases") == 2
+    assert client.events.count("get_collections") == 2
+
+
+@pytest.mark.asyncio
+async def test_switch_failure_with_old_alias_still_present_fails() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    update_error = TimeoutError("request outcome unknown")
+    client.alias_update_error_before_mutation = update_error
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert_processing_failure(
+        raised.value, "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+    )
+    assert raised.value.__cause__ is update_error
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+    assert set(client.collections) == {
+        "knowledgeos-bge-m3-v1",
+        "knowledgeos-bge-m3-v2",
+    }
+
+
+@pytest.mark.asyncio
+async def test_switch_timeout_is_success_when_readback_observes_new_target() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.alias_update_error_after_mutation = TimeoutError("request outcome unknown")
+
+    await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v2"}
+    assert len(client.alias_operations) == 1
+
+
+@pytest.mark.asyncio
+async def test_success_response_with_wrong_readback_fails() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.alias_readback_target = "knowledgeos-bge-m3-v1"
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert_processing_failure(
+        raised.value, "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+    )
+    assert raised.value.__cause__ is None
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+
+
+@pytest.mark.asyncio
+async def test_switch_readback_failure_fails_closed_and_chains_transport_error() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    readback_error = ConnectionError("catalog unavailable")
+    client.alias_readback_error = readback_error
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert_processing_failure(
+        raised.value, "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+    )
+    assert raised.value.__cause__ is readback_error

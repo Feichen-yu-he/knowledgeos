@@ -17,16 +17,8 @@ from qdrant_client.models import (
 
 from core.config import Settings
 from core.errors import ProcessingError
-from rebuild_collection import build_switch_operations, rebuild_collection, switch_alias
+from rebuild_collection import rebuild_collection, switch_alias
 from repositories.database import SourceType
-
-
-def test_switch_operations_delete_then_create_target() -> None:
-    ops = build_switch_operations("knowledgeos-bge-m3-current", "knowledgeos-bge-m3-v2")
-    assert isinstance(ops[0], DeleteAliasOperation)
-    assert isinstance(ops[1], CreateAliasOperation)
-    assert ops[1].create_alias.collection_name == "knowledgeos-bge-m3-v2"
-    assert ops[1].create_alias.alias_name == "knowledgeos-bge-m3-current"
 
 
 class FakeClient:
@@ -44,12 +36,18 @@ class FakeClient:
         self.created: list[str] = []
         self.upserts: list[tuple[str, list[PointStruct]]] = []
         self.count_calls: list[tuple[str, Filter | None, bool]] = []
+        self.aliases: dict[str, str] = {}
+        self.physical_collections: set[str] = set()
+        self.collection_counts: dict[str, int] = {}
+        self.collection_version_counts: dict[tuple[str, str], int] = {}
 
     def collection_exists(self, name: str) -> bool:
         return self._exists
 
     def create_collection(self, **kwargs: object) -> None:
-        self.created.append(str(kwargs["collection_name"]))
+        collection_name = str(kwargs["collection_name"])
+        self.created.append(collection_name)
+        self.physical_collections.add(collection_name)
 
     def upsert(self, *, collection_name: str, points: list, wait: bool) -> None:
         self.upserts.append((collection_name, points))
@@ -59,6 +57,19 @@ class FakeClient:
             config=SimpleNamespace(
                 params=SimpleNamespace(vectors=VectorParams(size=1024, distance=Distance.COSINE))
             )
+        )
+
+    def get_aliases(self) -> object:
+        return SimpleNamespace(
+            aliases=[
+                SimpleNamespace(alias_name=alias, collection_name=collection)
+                for alias, collection in self.aliases.items()
+            ]
+        )
+
+    def get_collections(self) -> object:
+        return SimpleNamespace(
+            collections=[SimpleNamespace(name=name) for name in self.physical_collections]
         )
 
     def count(
@@ -72,33 +83,44 @@ class FakeClient:
         points = [point for _, batch in self.upserts for point in batch]
         if count_filter is None:
             count = (
-                self.total_count_override if self.total_count_override is not None else len(points)
+                self.total_count_override
+                if self.total_count_override is not None
+                else self.collection_counts.get(name, len(points))
             )
         else:
             condition = count_filter.must[0]
             assert isinstance(condition, FieldCondition)
             assert isinstance(condition.match, MatchValue)
             count = sum(point.payload[condition.key] == condition.match.value for point in points)
+            count = self.collection_version_counts.get((name, str(condition.match.value)), count)
             if self.version_count_override is not None:
                 count = self.version_count_override
         return SimpleNamespace(count=count)
 
     def update_collection_aliases(self, change_aliases_operations: list[object]) -> None:
         self.alias_operations.append(change_aliases_operations)
+        for operation in change_aliases_operations:
+            if isinstance(operation, DeleteAliasOperation):
+                self.aliases.pop(operation.delete_alias.alias_name, None)
+            elif isinstance(operation, CreateAliasOperation):
+                create = operation.create_alias
+                self.aliases[create.alias_name] = create.collection_name
 
 
-async def test_switch_alias_points_at_target() -> None:
+async def test_rollback_v2_to_v1_uses_restored_v1_settings() -> None:
     client = FakeClient()
-    await switch_alias("knowledgeos-bge-m3-current", "knowledgeos-bge-m3-v2", client)
-    assert len(client.alias_operations) == 1
-    ops = client.alias_operations[0]
-    assert isinstance(ops[0], DeleteAliasOperation)
-    assert ops[1].create_alias.collection_name == "knowledgeos-bge-m3-v2"
+    client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v2"
+    client.physical_collections.update({"knowledgeos-bge-m3-v1", "knowledgeos-bge-m3-v2"})
+    client.collection_counts.update({"knowledgeos-bge-m3-v1": 1, "knowledgeos-bge-m3-v2": 1})
+    client.collection_version_counts[("knowledgeos-bge-m3-v1", "bge-m3-v1")] = 1
 
+    await switch_alias(
+        Settings(),
+        target_collection="knowledgeos-bge-m3-v1",
+        client=client,
+    )
 
-async def test_rollback_switches_back_to_old_collection() -> None:
-    client = FakeClient()
-    await switch_alias("knowledgeos-bge-m3-current", "knowledgeos-bge-m3-v1", client)
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
     assert client.alias_operations[0][1].create_alias.collection_name == "knowledgeos-bge-m3-v1"
 
 

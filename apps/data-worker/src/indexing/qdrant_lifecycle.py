@@ -9,6 +9,8 @@ from qdrant_client import QdrantClient
 from qdrant_client.models import (
     CreateAlias,
     CreateAliasOperation,
+    DeleteAlias,
+    DeleteAliasOperation,
     Distance,
     FieldCondition,
     Filter,
@@ -207,3 +209,85 @@ class QdrantLifecycle:
                 "indexing_failed",
                 "Qdrant Alias readback does not match configured physical collection",
             )
+
+    async def switch_alias(self, target_collection: str) -> None:
+        """Validate and atomically switch the configured Alias to a physical target."""
+        expected_target = self.settings.qdrant_expected_physical_collection_name
+        if target_collection != expected_target:
+            raise ProcessingError(
+                "rebuild_failed",
+                "Qdrant Alias switch target does not match configured physical collection",
+            )
+
+        catalog = await self.read_catalog(error_code="rebuild_failed")
+        alias_name = self.settings.qdrant_collection_name
+        if alias_name in catalog.physical_names:
+            raise ProcessingError(
+                "rebuild_failed",
+                f"Qdrant physical collection must not use logical Alias name {alias_name}",
+            )
+        source_collection = catalog.alias_target
+        if source_collection is None:
+            raise ProcessingError("rebuild_failed", "Qdrant Alias source is missing")
+        if source_collection not in catalog.physical_names:
+            raise ProcessingError(
+                "rebuild_failed",
+                "Qdrant Alias source is missing from physical catalog",
+            )
+        if target_collection not in catalog.physical_names:
+            raise ProcessingError(
+                "rebuild_failed",
+                "Qdrant Alias switch target is missing from physical catalog",
+            )
+
+        source_stats = await self.validate_physical(
+            source_collection,
+            expected_version=None,
+            error_code="rebuild_failed",
+        )
+        target_stats = await self.validate_physical(
+            target_collection,
+            expected_version=self.settings.embedding_model_version,
+            error_code="rebuild_failed",
+        )
+        if source_stats.total_points > 0 and target_stats.total_points == 0:
+            raise ProcessingError(
+                "rebuild_failed",
+                "Qdrant non-empty Alias source cannot switch to empty target",
+            )
+        if source_collection == target_collection:
+            return
+
+        update_error: Exception | None = None
+        try:
+            await asyncio.to_thread(
+                self.client.update_collection_aliases,
+                change_aliases_operations=[
+                    DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias_name)),
+                    CreateAliasOperation(
+                        create_alias=CreateAlias(
+                            alias_name=alias_name,
+                            collection_name=target_collection,
+                        )
+                    ),
+                ],
+            )
+        except Exception as error:
+            update_error = error
+
+        try:
+            readback = await self.read_catalog(error_code="rebuild_failed")
+        except ProcessingError as readback_error:
+            transport_error = update_error or readback_error.__cause__ or readback_error
+            raise ProcessingError(
+                "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+            ) from transport_error
+
+        if readback.alias_target == target_collection:
+            return
+        confirmation_error = ProcessingError(
+            "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+        )
+        if update_error is not None:
+            raise confirmation_error from update_error
+        raise confirmation_error

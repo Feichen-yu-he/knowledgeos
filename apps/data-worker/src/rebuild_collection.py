@@ -16,10 +16,6 @@ from typing import Any
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
-    CreateAlias,
-    CreateAliasOperation,
-    DeleteAlias,
-    DeleteAliasOperation,
     Distance,
     PointStruct,
     VectorParams,
@@ -35,16 +31,6 @@ from indexing.qdrant_lifecycle import QdrantLifecycle
 from repositories.database import ChunkRecord, DocumentRecord, DocumentStatus, make_repository
 
 logger = logging.getLogger(__name__)
-
-
-def build_switch_operations(alias_name: str, target_collection: str) -> list[object]:
-    """Return the alias operations that point ``alias_name`` at ``target_collection``."""
-    return [
-        DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias_name)),
-        CreateAliasOperation(
-            create_alias=CreateAlias(collection_name=target_collection, alias_name=alias_name)
-        ),
-    ]
 
 
 async def rebuild_collection(
@@ -144,12 +130,14 @@ async def rebuild_collection(
         await engine.dispose()
 
 
-async def switch_alias(alias_name: str, target_collection: str, client: QdrantClient) -> None:
-    """Atomically point ``alias_name`` at ``target_collection`` (also used for rollback)."""
-    await asyncio.to_thread(
-        client.update_collection_aliases,
-        change_aliases_operations=build_switch_operations(alias_name, target_collection),
-    )
+async def switch_alias(
+    settings: Settings,
+    *,
+    target_collection: str,
+    client: QdrantClient,
+) -> None:
+    """Guard and switch the configured Alias (also used for rollback)."""
+    await QdrantLifecycle(settings, client).switch_alias(target_collection)
 
 
 def main() -> None:
@@ -169,8 +157,8 @@ def main() -> None:
     elif args.switch_alias:
         if not args.to:
             parser.error("--switch-alias requires --to")
-        asyncio.run(switch_alias(args.switch_alias, args.to, client))
-        print(f"alias {args.switch_alias} -> {args.to}")
+        asyncio.run(switch_alias(settings, target_collection=args.to, client=client))
+        print(f"alias {settings.qdrant_collection_name} -> {args.to}")
     else:
         parser.error("specify --rebuild or --switch-alias")
 
