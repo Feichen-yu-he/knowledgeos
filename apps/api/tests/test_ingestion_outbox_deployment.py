@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import importlib.util
+import re
+from pathlib import Path
+from types import ModuleType
+
+import sqlalchemy as sa
+from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint
+from sqlalchemy.dialects.postgresql import JSONB
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+MIGRATION_PATH = (
+    REPOSITORY_ROOT / "apps/api/src/migrations/versions/20260821_0010_ingestion_job_outbox.py"
+)
+COMPOSE_PATH = REPOSITORY_ROOT / "infra/compose/docker-compose.yml"
+
+
+def _load_migration() -> ModuleType:
+    assert MIGRATION_PATH.is_file(), "ingestion outbox migration is missing"
+    spec = importlib.util.spec_from_file_location("ingestion_outbox_migration", MIGRATION_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_ingestion_outbox_migration_matches_the_frozen_orm_and_backfill_contract(
+    monkeypatch,
+) -> None:
+    migration = _load_migration()
+    created_tables: list[sa.Table] = []
+    created_indexes: list[tuple[str, str, tuple[str, ...], dict[str, object]]] = []
+    statements: list[str] = []
+
+    def capture_table(name: str, *items: object) -> sa.Table:
+        table = sa.Table(name, sa.MetaData(), *items)
+        created_tables.append(table)
+        return table
+
+    monkeypatch.setattr(migration.op, "create_table", capture_table)
+    monkeypatch.setattr(
+        migration.op,
+        "create_index",
+        lambda name, table, columns, **options: created_indexes.append(
+            (name, table, tuple(columns), options)
+        ),
+    )
+    monkeypatch.setattr(
+        migration.op,
+        "execute",
+        lambda statement: statements.append(str(statement)),
+    )
+
+    migration.upgrade()
+
+    assert migration.revision == "20260821_0010"
+    assert migration.down_revision == "20260817_0009"
+    assert len(created_tables) == 1
+    table = created_tables[0]
+    assert table.name == "ingestion_job_outbox"
+
+    columns = {column.name: column for column in table.columns}
+    assert set(columns) == {
+        "job_id",
+        "tenant_id",
+        "payload",
+        "next_attempt_at",
+        "attempt_count",
+        "failure_count",
+        "lease_owner",
+        "lease_expires_at",
+        "first_published_at",
+        "last_published_at",
+        "completed_at",
+        "last_attempt_at",
+        "last_stream_id",
+        "last_error",
+        "created_at",
+    }
+    assert isinstance(columns["payload"].type, JSONB)
+    assert columns["last_error"].type.length == 1000
+    assert columns["last_stream_id"].type.length == 64
+    assert columns["lease_owner"].type.length == 255
+
+    primary_keys = [
+        constraint
+        for constraint in table.constraints
+        if isinstance(constraint, PrimaryKeyConstraint)
+    ]
+    assert len(primary_keys) == 1
+    assert tuple(primary_keys[0].columns.keys()) == ("job_id",)
+    foreign_keys = [
+        constraint
+        for constraint in table.constraints
+        if isinstance(constraint, ForeignKeyConstraint)
+    ]
+    assert len(foreign_keys) == 1
+    assert tuple(foreign_keys[0].column_keys) == ("job_id",)
+    assert [element.target_fullname for element in foreign_keys[0].elements] == [
+        "ingestion_jobs.id"
+    ]
+    assert foreign_keys[0].ondelete == "RESTRICT"
+
+    checks = {
+        item.name: str(item.sqltext)
+        for item in table.constraints
+        if isinstance(item, CheckConstraint)
+    }
+    assert checks == {
+        "ck_ingestion_outbox_attempt_nonnegative": "attempt_count >= 0",
+        "ck_ingestion_outbox_failure_nonnegative": "failure_count >= 0",
+        "ck_ingestion_outbox_failure_within_attempts": "failure_count <= attempt_count",
+        "ck_ingestion_outbox_lease_consistency": (
+            "(lease_owner IS NULL) = (lease_expires_at IS NULL)"
+        ),
+        "ck_ingestion_outbox_publish_timestamps": (
+            "(first_published_at IS NULL AND last_published_at IS NULL) "
+            "OR (first_published_at IS NOT NULL AND last_published_at >= first_published_at)"
+        ),
+    }
+
+    indexes = {
+        name: (table_name, index_columns, options)
+        for name, table_name, index_columns, options in created_indexes
+    }
+    assert set(indexes) == {
+        "ix_ingestion_job_outbox_tenant_id",
+        "ix_ingestion_job_outbox_due",
+        "ix_ingestion_job_outbox_tenant_created",
+    }
+    assert indexes["ix_ingestion_job_outbox_tenant_id"] == (
+        "ingestion_job_outbox",
+        ("tenant_id",),
+        {"unique": False},
+    )
+    assert indexes["ix_ingestion_job_outbox_tenant_created"] == (
+        "ingestion_job_outbox",
+        ("tenant_id", "created_at"),
+        {"unique": False},
+    )
+    due_table, due_columns, due_options = indexes["ix_ingestion_job_outbox_due"]
+    assert due_table == "ingestion_job_outbox"
+    assert due_columns == ("next_attempt_at", "created_at")
+    assert due_options["unique"] is False
+    assert str(due_options["postgresql_where"]) == "completed_at IS NULL"
+
+    assert len(statements) == 1
+    backfill = " ".join(statements[0].split()).lower()
+    for required in (
+        "insert into ingestion_job_outbox",
+        "jsonb_build_object",
+        "'event_version', '2'",
+        "'event_type', 'ingestion_job.queued'",
+        "'security_level', d.security_level::text",
+        "'occurred_at'",
+        "'trace_id', 'ingestion-outbox-recovery:' || j.id::text",
+        "from ingestion_jobs as j",
+        "join documents as d on d.id = j.document_id and d.tenant_id = j.tenant_id",
+        "where j.status = 'queued'",
+        "on conflict (job_id) do nothing",
+    ):
+        assert required in backfill
+    assert backfill.count("j.created_at") >= 3
+
+
+def test_compose_runs_the_relay_as_an_independent_api_image_process() -> None:
+    compose = COMPOSE_PATH.read_text(encoding="utf-8")
+    match = re.search(
+        r"(?ms)^  ingestion-relay:\n(?P<body>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)",
+        compose,
+    )
+    assert match is not None, "ingestion-relay Compose service is missing"
+    relay = match.group("body")
+
+    assert "image: knowledgeos-api:local" in relay
+    assert 'command: ["uv", "run", "--no-sync", "python", "-m", "modules.ingestion.relay"]' in relay
+    assert "restart: unless-stopped" in relay
+    assert "DATABASE_URL:" in relay
+    assert "REDIS_URL: redis://redis:6379/0" in relay
+    for setting in (
+        "INGESTION_OUTBOX_POLL_SECONDS",
+        "INGESTION_OUTBOX_COMPENSATION_SECONDS",
+        "INGESTION_OUTBOX_BATCH_SIZE",
+        "INGESTION_OUTBOX_LEASE_SECONDS",
+        "INGESTION_OUTBOX_PUBLISH_TIMEOUT_SECONDS",
+        "INGESTION_OUTBOX_RETRY_BASE_SECONDS",
+        "INGESTION_OUTBOX_RETRY_MAX_SECONDS",
+        "INGESTION_OUTBOX_REPUBLISH_SECONDS",
+    ):
+        assert f"{setting}:" in relay
+    for dependency, condition in (
+        ("postgres", "service_healthy"),
+        ("redis", "service_healthy"),
+        ("migrate", "service_completed_successfully"),
+    ):
+        assert re.search(
+            rf"(?m)^      {dependency}:\n        condition: {condition}$",
+            relay,
+        )
+    assert re.search(r"(?m)^      api:$", relay) is None
+    assert re.search(r"(?m)^      rag-service:$", relay) is None

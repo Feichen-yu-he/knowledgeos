@@ -125,6 +125,35 @@ services:
     networks:
       - knowledgeos_network
 
+  ingestion-relay:
+    build: *api-build
+    image: knowledgeos-api:local
+    restart: unless-stopped
+    command: ["uv", "run", "--no-sync", "python", "-m", "modules.ingestion.relay"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER must be set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set}
+      REDIS_URL: redis://redis:6379/0
+      INGESTION_STREAM_NAME: ${INGESTION_STREAM_NAME:-knowledgeos:ingestion:v1}
+      INGESTION_STREAM_MAX_LEN: ${INGESTION_STREAM_MAX_LEN:-10000}
+      INGESTION_OUTBOX_POLL_SECONDS: ${INGESTION_OUTBOX_POLL_SECONDS:-1}
+      INGESTION_OUTBOX_COMPENSATION_SECONDS: ${INGESTION_OUTBOX_COMPENSATION_SECONDS:-60}
+      INGESTION_OUTBOX_BATCH_SIZE: ${INGESTION_OUTBOX_BATCH_SIZE:-50}
+      INGESTION_OUTBOX_LEASE_SECONDS: ${INGESTION_OUTBOX_LEASE_SECONDS:-30}
+      INGESTION_OUTBOX_PUBLISH_TIMEOUT_SECONDS: ${INGESTION_OUTBOX_PUBLISH_TIMEOUT_SECONDS:-5}
+      INGESTION_OUTBOX_RETRY_BASE_SECONDS: ${INGESTION_OUTBOX_RETRY_BASE_SECONDS:-1}
+      INGESTION_OUTBOX_RETRY_MAX_SECONDS: ${INGESTION_OUTBOX_RETRY_MAX_SECONDS:-60}
+      INGESTION_OUTBOX_REPUBLISH_SECONDS: ${INGESTION_OUTBOX_REPUBLISH_SECONDS:-60}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - knowledgeos_network
+
   model-init:
     build: *worker-build
     image: knowledgeos-data-worker:local
