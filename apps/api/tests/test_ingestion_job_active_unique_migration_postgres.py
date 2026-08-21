@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -9,14 +11,14 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-from alembic.config import Config
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
-from alembic.script import ScriptDirectory
 from sqlalchemy.engine import Connection, Engine, make_url
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+API_ROOT = REPOSITORY_ROOT / "apps/api"
 MIGRATIONS_PATH = REPOSITORY_ROOT / "apps/api/src/migrations"
+ALEMBIC_CONFIG_PATH = API_ROOT / "alembic.ini"
 MIGRATION_PATH = MIGRATIONS_PATH / "versions/20260821_0011_ingestion_job_active_unique.py"
 INDEX_NAME = "uq_ingestion_jobs_active_document"
 
@@ -52,7 +54,7 @@ def _prepare_minimal_schema(
     _set_search_path(connection, decoy_schema, target_schema)
     enum_type = _qualified(connection, target_schema, "ingestion_job_status")
     table = _qualified(connection, target_schema, "ingestion_jobs")
-    version_table = _qualified(connection, target_schema, "alembic_version")
+    version_table = _qualified(connection, decoy_schema, "alembic_version")
     connection.exec_driver_sql(
         f"CREATE TYPE {enum_type} AS ENUM ('queued', 'running', 'succeeded', 'failed', 'cancelled')"
     )
@@ -127,7 +129,10 @@ def real_postgres_schema() -> Iterator[tuple[Engine, str, str]]:
             connection.exec_driver_sql("SELECT 1")
     except sa.exc.OperationalError:
         engine.dispose()
-        pytest.skip("TEST_DATABASE_URL is configured but PostgreSQL is unavailable")
+        pytest.fail(
+            "TEST_DATABASE_URL is configured but PostgreSQL is unavailable",
+            pytrace=False,
+        )
 
     suffix = uuid4().hex[:12]
     target_schema = f"p0_0011_target_{suffix}"
@@ -168,26 +173,35 @@ def test_real_alembic_exact_valid_retry_advances_revision_outside_current_schema
         ).scalar_one()
         assert resolved_schema == target_schema
 
-    config = Config()
-    config.set_main_option("script_location", str(MIGRATIONS_PATH))
-    script = ScriptDirectory.from_config(config)
-    with engine.connect() as connection:
-        _set_search_path(connection, decoy_schema, target_schema)
-        connection.commit()
-        context = MigrationContext.configure(
-            connection,
-            opts={
-                "script": script,
-                "fn": lambda revision, _context: script._upgrade_revs(  # noqa: SLF001
-                    "20260821_0011", revision
-                ),
-                "version_table_schema": target_schema,
-            },
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+    configured_url = (
+        make_url(os.environ["TEST_DATABASE_URL"])
+        .set(drivername="postgresql+psycopg")
+        .update_query_dict({"options": f"-csearch_path={decoy_schema},{target_schema},pg_catalog"})
+        .render_as_string(hide_password=False)
+        .replace("%", "%%")
+    )
+    environment = os.environ.copy()
+    environment["DATABASE_URL"] = configured_url
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alembic",
+            "-c",
+            str(ALEMBIC_CONFIG_PATH),
+            "upgrade",
+            "20260821_0011",
+        ],
+        cwd=API_ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
-        version_table = _qualified(connection, target_schema, "alembic_version")
+    with engine.connect() as connection:
+        version_table = _qualified(connection, decoy_schema, "alembic_version")
         assert (
             connection.exec_driver_sql(f"SELECT version_num FROM {version_table}").scalar_one()
             == "20260821_0011"

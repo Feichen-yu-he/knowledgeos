@@ -43,4 +43,4 @@ export QDRANT_COLLECTION_NAME="knowledgeos-bge-m3-v1"
 cd "$repo_root/apps/api"
 DATABASE_URL="$TEST_DATABASE_URL" uv run alembic upgrade head
 uv run python scripts/prepare_isolated_test_infrastructure.py
-uv run pytest tests/test_knowledge_base_routes.py tests/test_retrieval_routes.py tests/test_test_environment.py -q
+uv run pytest tests -q --fail-on-skipped

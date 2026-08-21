@@ -16,6 +16,31 @@ TEST_INFRASTRUCTURE_ENVIRONMENT_VARIABLES = (
 )
 
 
+def pytest_addoption(parser) -> None:
+    """Add the isolated-integration gate that rejects incomplete test runs."""
+    parser.addoption(
+        "--fail-on-skipped",
+        action="store_true",
+        default=False,
+        help="return a failing exit code when any API test is skipped",
+    )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    """Fail configured integration runs that did not execute every collected test."""
+    if not session.config.getoption("fail_on_skipped"):
+        return
+    terminal_reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    skipped_reports = terminal_reporter.stats.get("skipped", ())
+    if skipped_reports:
+        terminal_reporter.write_sep(
+            "=",
+            f"integration test run rejected {len(skipped_reports)} skipped test(s)",
+        )
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 def _configure_isolated_test_environment() -> tuple[str, ...]:
     """Route pytest away from development infrastructure before application imports."""
     missing = tuple(
