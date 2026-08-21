@@ -74,7 +74,9 @@ async def test_alias_resolves_to_physical_collection() -> None:
     index = QdrantIndex(
         Settings(qdrant_collection_name="knowledgeos-bge-m3-current"), client=client
     )
-    await index.ensure_collection()  # resolves canonical Alias to physical collection and validates it
+    await (
+        index.ensure_collection()
+    )  # resolves canonical Alias to physical collection and validates it
 
 
 @pytest.mark.asyncio

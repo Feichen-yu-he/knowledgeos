@@ -47,14 +47,8 @@ def test_compose_injects_the_three_lifecycle_values_into_init_and_worker() -> No
     assert compose.count(expected_line) == 2
     assert (
         compose.count(
-            "QDRANT_COLLECTION_NAME: "
-            "${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-current}"
+            "QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-knowledgeos-bge-m3-current}"
         )
         >= 2
     )
-    assert (
-        compose.count(
-            "EMBEDDING_MODEL_VERSION: ${EMBEDDING_MODEL_VERSION:-bge-m3-v1}"
-        )
-        >= 2
-    )
+    assert compose.count("EMBEDDING_MODEL_VERSION: ${EMBEDDING_MODEL_VERSION:-bge-m3-v1}") >= 2
