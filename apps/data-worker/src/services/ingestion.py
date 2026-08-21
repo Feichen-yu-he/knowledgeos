@@ -65,6 +65,17 @@ class IngestionService:
                 "unsafe_event_payload_mismatch job_id=%s trace_id=%s", event.job_id, event.trace_id
             )
             return ProcessingDisposition.ACK
+        if event.security_level is not None and event.security_level != document.security_level:
+            logger.warning(
+                "ingestion_event_security_level_mismatch "
+                "job_id=%s document_id=%s event_security_level=%s "
+                "document_security_level=%s trace_id=%s",
+                event.job_id,
+                document.id,
+                event.security_level,
+                document.security_level,
+                event.trace_id,
+            )
         if job.status in {JobStatus.SUCCEEDED, JobStatus.FAILED}:
             return ProcessingDisposition.ACK
         is_delete = event.job_type == "delete"
@@ -203,7 +214,7 @@ class IngestionService:
                     chunks=records,
                     fingerprint=fingerprint,
                     quality_score=quality_score,
-                    security_level=event.security_level,
+                    security_level=document.security_level,
                 )
             except Exception as error:
                 # Qdrant has no distributed transaction with PostgreSQL. Compensate and leave

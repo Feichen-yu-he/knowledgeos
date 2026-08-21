@@ -5,7 +5,8 @@ import pytest
 
 from core.config import Settings
 from core.errors import FinalizationError, ProcessingError
-from repositories.database import DocumentStatus, JobStatus
+from indexing.qdrant_index import build_payload
+from repositories.database import DocumentStatus, JobStatus, SourceType
 from services.ingestion import IngestionService, ProcessingDisposition
 from stream_queue.events import IngestionEvent
 
@@ -33,6 +34,8 @@ class Document:
     checksum: str = "a" * 64
     version: int = 1
     document_family_id: object = None
+    security_level: int = 1
+    source_type: SourceType = SourceType.UPLOAD
 
 
 class RepositorySpy:
@@ -113,6 +116,18 @@ class Index:
         self.deleted_documents.append(kwargs)
 
 
+class PayloadIndex(Index):
+    def __init__(self) -> None:
+        super().__init__()
+        self.payload: dict[str, object] | None = None
+
+    async def replace_document(self, **kwargs: object) -> list[object]:
+        document = kwargs["document"]
+        chunks = kwargs["chunks"]
+        self.payload = build_payload(document=document, chunk=chunks[0])
+        return await super().replace_document(**kwargs)
+
+
 class FailingIndex(Index):
     async def replace_document(self, **_: object) -> list[object]:
         raise ProcessingError("indexing_failed", "Qdrant unavailable")
@@ -134,11 +149,23 @@ class FailingDeleteRepository(RepositorySpy):
 
 
 def event(
-    job_id: object, tenant_id: object, document_id: object, job_type: str = "ingest"
+    job_id: object,
+    tenant_id: object,
+    document_id: object,
+    job_type: str = "ingest",
+    security_level: int | None = None,
 ) -> IngestionEvent:
     from datetime import UTC, datetime
 
-    return IngestionEvent(job_id, tenant_id, document_id, job_type, datetime.now(UTC), "trace")
+    return IngestionEvent(
+        job_id,
+        tenant_id,
+        document_id,
+        job_type,
+        datetime.now(UTC),
+        "trace",
+        security_level,
+    )
 
 
 @pytest.mark.asyncio
@@ -452,11 +479,10 @@ async def test_success_path_persists_quality_and_fingerprint() -> None:
 
 
 @pytest.mark.asyncio
-async def test_success_path_persists_security_level_from_event() -> None:
+async def test_v1_event_without_security_level_persists_document_security_level() -> None:
     tenant_id, job_id, document_id = uuid4(), uuid4(), uuid4()
-    repository = RepositorySpy(
-        (Job(job_id, document_id, tenant_id), Document(document_id, tenant_id, uuid4()))
-    )
+    document = Document(document_id, tenant_id, uuid4(), security_level=2)
+    repository = RepositorySpy((Job(job_id, document_id, tenant_id), document))
     service = IngestionService(
         repository=repository,
         storage=Storage(),
@@ -464,9 +490,31 @@ async def test_success_path_persists_security_level_from_event() -> None:
         index=Index(),
         settings=Settings(),
     )
-    ev = event(job_id, tenant_id, document_id)
-    ev = IngestionEvent(
-        ev.job_id, ev.tenant_id, ev.document_id, ev.job_type, ev.occurred_at, ev.trace_id, 3
+    await service.process(event(job_id, tenant_id, document_id))
+    assert repository.succeed_kwargs["security_level"] == 2
+
+
+@pytest.mark.asyncio
+async def test_v2_security_mismatch_warns_and_uses_document_value_for_db_and_qdrant(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tenant_id, job_id, document_id = uuid4(), uuid4(), uuid4()
+    document = Document(document_id, tenant_id, uuid4(), security_level=2)
+    repository = RepositorySpy((Job(job_id, document_id, tenant_id), document))
+    index = PayloadIndex()
+    service = IngestionService(
+        repository=repository,
+        storage=Storage(),
+        embedder=Embedder(),
+        index=index,
+        settings=Settings(),
     )
-    await service.process(ev)
-    assert repository.succeed_kwargs["security_level"] == 3
+
+    with caplog.at_level("WARNING"):
+        disposition = await service.process(event(job_id, tenant_id, document_id, security_level=3))
+
+    assert disposition == ProcessingDisposition.ACK
+    assert repository.claimed == repository.succeeded == 1
+    assert repository.succeed_kwargs["security_level"] == 2
+    assert index.payload is not None and index.payload["security_level"] == 2
+    assert "ingestion_event_security_level_mismatch" in caplog.text
