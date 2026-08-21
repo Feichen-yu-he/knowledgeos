@@ -1,7 +1,7 @@
 """LangGraph one-way state graph for the internal answer stream.
 
-authorize_scope → retrieve_parallel → fuse → rerank → build_context →
-evidence_decision → (generate → validate_citations | refuse) → END
+authorize_scope → retrieve_parallel → fuse → rerank → (refuse |
+build_context → evidence_decision → (generate → validate_citations | refuse)) → END
 
 This is a plain control-flow graph: no tools, no loops, no agent. Retrieval
 stays with the self-owned Qdrant/PostgreSQL clients; LangGraph only orchestrates.
@@ -54,6 +54,9 @@ from retrieval.reranker import Reranker
 from retrieval.service import RetrievalExecution, VectorRetrievalService
 
 logger = logging.getLogger(__name__)
+
+_NEEDS_CLARIFICATION_MESSAGE = "问题信息不足或表述不够明确，请补充更具体的问题或指定知识库后重试。"
+_RERANKER_UNAVAILABLE_MESSAGE = "安全排序服务暂不可用，请稍后重试。"
 
 
 class EventEmitter(Protocol):
@@ -275,14 +278,14 @@ def build_answers_graph(
                 logger.warning("reranker_failed trace_id=%s", request.trace_id)
                 await emit(
                     "status",
-                    StatusData(stage="degraded", detail="排序服务不可用，已回退至融合排序"),
+                    StatusData(stage="degraded", detail="排序服务不可用，已安全停止回答"),
                 )
             except Exception:
                 reasons.append("reranker_degraded")
                 logger.exception("reranker_failed_unexpected trace_id=%s", request.trace_id)
                 await emit(
                     "status",
-                    StatusData(stage="degraded", detail="排序服务不可用，已回退至融合排序"),
+                    StatusData(stage="degraded", detail="排序服务不可用，已安全停止回答"),
                 )
             else:
                 reranked = [
@@ -300,20 +303,21 @@ def build_answers_graph(
         else:
             reasons.append("reranker_degraded")
             await emit(
-                "status", StatusData(stage="degraded", detail="排序服务未启用，已回退至融合排序")
+                "status", StatusData(stage="degraded", detail="排序服务未启用，已安全停止回答")
             )
-        reranked = [
-            ScoredCandidate(
-                candidate=item.candidate, score=item.rrf_score, rrf_score=item.rrf_score
-            )
-            for item in fused[: settings.reranker_top_k]
-        ]
+        needs_clarification = state.get("needs_clarification", False)
         return {
-            "decision": "continue",
+            "decision": "refuse",
+            "refusal_type": "needs_clarification" if needs_clarification else "failed",
+            "refusal_message": (
+                _NEEDS_CLARIFICATION_MESSAGE
+                if needs_clarification
+                else _RERANKER_UNAVAILABLE_MESSAGE
+            ),
             "degradation_reasons": reasons,
-            "reranked": reranked,
+            "reranked": [],
             "reranker_healthy": False,
-            "reranked_candidate_count": len(reranked),
+            "reranked_candidate_count": 0,
             "rerank_ms": (perf_counter() - started) * 1000,
         }
 
@@ -344,6 +348,21 @@ def build_answers_graph(
         }
 
     def evidence_decision(state: AnswersState) -> dict[str, Any]:
+        if state.get("needs_clarification", False):
+            return {
+                "decision": "refuse",
+                "refusal_type": "needs_clarification",
+                "refusal_message": _NEEDS_CLARIFICATION_MESSAGE,
+            }
+        # Defense in depth: the rerank node normally routes an unhealthy
+        # reranker directly to refusal, so fallback ranks can never authorize
+        # generation even if graph wiring changes later.
+        if not state.get("reranker_healthy", True):
+            return {
+                "decision": "refuse",
+                "refusal_type": "failed",
+                "refusal_message": _RERANKER_UNAVAILABLE_MESSAGE,
+            }
         context = state["context"]
         if not context.evidence:
             return {
@@ -351,11 +370,6 @@ def build_answers_graph(
                 "refusal_type": "refused_no_evidence",
                 "refusal_message": "当前已授权知识库中没有足以支持该问题的有效资料。",
             }
-        # With a degraded reranker the fallback scores are RRF ranks, not model
-        # relevance probabilities, so score thresholds do not apply; the decision
-        # falls back to candidate presence plus the hard evidence rules.
-        if not state.get("reranker_healthy", True):
-            return {"decision": "generate"}
         top_score = state["reranked"][0].score
         # Sensitive topics raise the evidence bar before a confident answer.
         threshold = (
@@ -369,9 +383,7 @@ def build_answers_graph(
             return {
                 "decision": "refuse",
                 "refusal_type": "needs_clarification",
-                "refusal_message": (
-                    "问题信息不足或表述不够明确，请补充更具体的问题或指定知识库后重试。"
-                ),
+                "refusal_message": _NEEDS_CLARIFICATION_MESSAGE,
             }
         return {
             "decision": "refuse",
@@ -534,7 +546,9 @@ def build_answers_graph(
     graph.add_conditional_edges(
         "fuse", _route_on_decision, {"continue": "rerank", "refuse": "refuse"}
     )
-    graph.add_edge("rerank", "expand_parent")
+    graph.add_conditional_edges(
+        "rerank", _route_on_decision, {"continue": "expand_parent", "refuse": "refuse"}
+    )
     graph.add_edge("expand_parent", "build_context")
     graph.add_edge("build_context", "evidence_decision")
     graph.add_conditional_edges(

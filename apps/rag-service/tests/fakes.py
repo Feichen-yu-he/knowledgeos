@@ -168,6 +168,8 @@ class FakeChatProvider:
         self.error_message = error_message
         self.complete_result = complete_result
         self.messages: list[ChatMessage] = []
+        self.stream_calls = 0
+        self.complete_calls = 0
 
     @property
     def model(self) -> str:
@@ -179,6 +181,7 @@ class FakeChatProvider:
     async def stream_chat(
         self, *, messages: list[ChatMessage], max_output_tokens: int, temperature: float
     ):
+        self.stream_calls += 1
         self.messages = messages
         if self.error is not None:
             raise ProviderError(self.error, self.error_message)
@@ -188,6 +191,7 @@ class FakeChatProvider:
     async def complete(
         self, *, messages: list[ChatMessage], max_output_tokens: int, temperature: float
     ) -> str:
+        self.complete_calls += 1
         self.messages = messages
         if self.error is not None:
             raise ProviderError(self.error, self.error_message)

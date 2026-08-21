@@ -53,6 +53,13 @@ class FakeEnrichment:
         ]
 
 
+class UnexpectedErrorReranker(FakeReranker):
+    def rerank(self, query: str, passages: list[str]) -> list[float]:
+        self.calls += 1
+        self.last_passage_count = len(passages)
+        raise RuntimeError("unexpected reranker failure")
+
+
 def make_service(
     settings: Settings,
     *,
@@ -210,28 +217,102 @@ async def test_both_channels_failing_refuses_safely() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reranker_failure_degrades_to_rrf_order() -> None:
-    provider = FakeChatProvider(["回退后的答案 [E1]。"])
+@pytest.mark.parametrize("vector_score", [0.01, 0.99])
+async def test_reranker_retrieval_error_fails_closed_without_generation(
+    vector_score: float,
+) -> None:
+    provider = FakeChatProvider(["不应生成 [E1]。"])
     service = make_service(
         pipeline_settings(),
-        vector_chunks=[make_evidence_chunk()],
+        vector_chunks=[make_evidence_chunk(score=vector_score)],
         reranker=FakeReranker(error=True),
         provider=provider,
     )
     summary, collector, _ = await run(service)
     name, data = terminal_event(collector)
-    assert name == "completed"
-    completed = CompletedData.model_validate(data)
-    assert completed.result_type == "degraded"
-    assert completed.degradation_reasons == ["reranker_degraded"]
-    assert summary.result_type == "degraded"
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "failed"
+    assert summary.result_type == "failed"
+    assert summary.degradation_reasons == ("reranker_degraded",)
     degraded_statuses = [
         status
         for event_name, status in collector.events
         if event_name == "status" and status["stage"] == "degraded"
     ]
     assert len(degraded_statuses) == 1
-    assert provider.messages  # still answered from RRF fallback
+    assert provider.stream_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_reranker_unexpected_exception_fails_closed_without_generation() -> None:
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk(score=0.99)],
+        reranker=UnexpectedErrorReranker(),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "failed"
+    assert summary.result_type == "failed"
+    assert summary.degradation_reasons == ("reranker_degraded",)
+    assert provider.stream_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_disabled_reranker_fails_closed_without_generation() -> None:
+    reranker = FakeReranker()
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(reranker_enabled=False),
+        vector_chunks=[make_evidence_chunk(score=0.99)],
+        reranker=reranker,
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "failed"
+    assert summary.result_type == "failed"
+    assert summary.degradation_reasons == ("reranker_degraded",)
+    assert reranker.calls == 0
+    assert provider.stream_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_sensitive_query_with_unavailable_reranker_fails_closed() -> None:
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk(score=0.99)],
+        reranker=FakeReranker(error=True),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service, make_answers_request(query="合同薪酬待遇规定"))
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "failed"
+    assert summary.result_type == "failed"
+    assert provider.stream_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_query_keeps_needs_clarification_when_reranker_fails() -> None:
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk(score=0.99)],
+        reranker=FakeReranker(error=True),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service, make_answers_request(query="合同"))
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+    assert summary.result_type == "needs_clarification"
+    assert provider.stream_calls == 0
 
 
 @pytest.mark.asyncio
@@ -252,6 +333,26 @@ async def test_vector_channel_failure_answers_degraded_from_keyword() -> None:
     assert summary.result_type == "degraded"
     assert completed.statistics.vector_candidate_count == 0
     assert completed.statistics.keyword_candidate_count == 1
+    assert provider.stream_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_single_keyword_channel_with_healthy_reranker_still_applies_low_score_gate() -> None:
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_error=True,
+        keyword_candidates=[make_candidate()],
+        reranker=FakeReranker(scores=[0.05]),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service)
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "refused_no_evidence"
+    assert summary.result_type == "refused_no_evidence"
+    assert summary.degradation_reasons == ("vector_channel_failed",)
+    assert provider.stream_calls == 0
 
 
 @pytest.mark.asyncio
@@ -338,6 +439,23 @@ async def test_low_relevance_refuses_no_evidence() -> None:
     assert name == "refusal"
     assert RefusalData.model_validate(data).result_type == "refused_no_evidence"
     assert provider.messages == []
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_query_needs_clarification_with_healthy_reranker() -> None:
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk(score=0.99)],
+        reranker=FakeReranker(scores=[0.99]),
+        provider=provider,
+    )
+    summary, collector, _ = await run(service, make_answers_request(query="合同"))
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+    assert summary.result_type == "needs_clarification"
+    assert provider.stream_calls == 0
 
 
 @pytest.mark.asyncio
