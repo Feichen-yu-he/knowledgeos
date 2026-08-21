@@ -15,6 +15,7 @@ type AuthState = {
 };
 
 type AuthContextValue = AuthState & {
+  sessionRevision: number;
   login: (credentials: LoginRequest) => Promise<AuthSession>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -47,10 +48,12 @@ export type AuthProviderProps = {
 
 export function AuthProvider({ children }: AuthProviderProps) {
   const [state, setState] = useState<AuthState>(initialState);
+  const [sessionRevision, setSessionRevision] = useState(0);
 
   const refreshSession = useCallback(async () => {
     setState(initialState);
     setState(await resolveCurrentUserState());
+    setSessionRevision((revision) => revision + 1);
   }, []);
 
   useEffect(() => {
@@ -86,8 +89,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ ...state, login, logout, refreshSession }),
-    [login, logout, refreshSession, state],
+    () => ({ ...state, sessionRevision, login, logout, refreshSession }),
+    [login, logout, refreshSession, sessionRevision, state],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
