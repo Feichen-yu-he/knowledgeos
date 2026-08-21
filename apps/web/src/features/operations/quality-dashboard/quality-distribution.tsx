@@ -8,7 +8,7 @@ import type { QualityDistributionViewModel } from "./view-models";
  * the score-band position, and every band has a direct text label — identity is
  * never color-alone.
  */
-const shadeSteps = ["#dceeec", "#b9dfdc", "#79bbb7", "#3a9a96", "#0d8d88"];
+const shadeSteps = ["#dceeec", "#9bcfcb", "#4ca5a1", "#0d8d88"];
 
 export type QualityDistributionProps = {
   distribution: QualityDistributionViewModel;

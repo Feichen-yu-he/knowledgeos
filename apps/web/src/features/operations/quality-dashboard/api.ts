@@ -1,15 +1,25 @@
-import type { QualityBucketApi, QualityDashboardApi } from "./api-types";
-import { mockQualityDashboard } from "./mock-data";
+import { request } from "@/lib/api/client";
+
+import type {
+  DataScaleMetricsApi,
+  ProcessingMetricsApi,
+  QualityBucketApi,
+  QualityDashboardApi,
+  QualityMetricsApi,
+} from "./api-types";
 
 const invalidDashboardContractMessage = "Dashboard response does not match the agreed contract";
-const rfc3339Pattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isRfc3339(value: unknown): value is string {
-  return typeof value === "string" && rfc3339Pattern.test(value) && Number.isFinite(Date.parse(value));
+function hasExactKeys(value: Record<string, unknown>, expectedKeys: readonly string[]): boolean {
+  const actualKeys = Object.keys(value);
+  return (
+    actualKeys.length === expectedKeys.length &&
+    expectedKeys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  );
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
@@ -20,74 +30,119 @@ function isScore(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
-function parseBucket(value: unknown): QualityBucketApi {
+function invalidContract(): never {
+  throw new Error(invalidDashboardContractMessage);
+}
+
+function parseSourceTypeCounts(value: unknown): Readonly<Record<string, number>> {
+  if (!isRecord(value) || !Object.values(value).every(isNonNegativeInteger)) {
+    return invalidContract();
+  }
+
+  return Object.fromEntries(Object.entries(value)) as Record<string, number>;
+}
+
+function parseDataScale(value: unknown): DataScaleMetricsApi {
   if (
     !isRecord(value) ||
-    !isScore(value.min) ||
-    !isScore(value.max) ||
-    value.max <= value.min ||
-    !isNonNegativeInteger(value.document_count)
+    !hasExactKeys(value, ["document_count", "chunk_count", "source_type_counts"]) ||
+    !isNonNegativeInteger(value.document_count) ||
+    !isNonNegativeInteger(value.chunk_count)
   ) {
-    throw new Error(invalidDashboardContractMessage);
+    return invalidContract();
   }
 
   return {
-    min: value.min,
-    max: value.max,
     document_count: value.document_count,
+    chunk_count: value.chunk_count,
+    source_type_counts: parseSourceTypeCounts(value.source_type_counts),
+  };
+}
+
+function parseBucket(value: unknown): QualityBucketApi {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["label", "lower_bound", "upper_bound", "count"]) ||
+    typeof value.label !== "string" ||
+    !isScore(value.lower_bound) ||
+    !isScore(value.upper_bound) ||
+    !isNonNegativeInteger(value.count)
+  ) {
+    return invalidContract();
+  }
+
+  return {
+    label: value.label,
+    lower_bound: value.lower_bound,
+    upper_bound: value.upper_bound,
+    count: value.count,
+  };
+}
+
+function parseQuality(value: unknown): QualityMetricsApi {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "scored_document_count",
+      "mean_score",
+      "buckets",
+      "low_quality_document_count",
+    ]) ||
+    !isNonNegativeInteger(value.scored_document_count) ||
+    !(value.mean_score === null || isScore(value.mean_score)) ||
+    !Array.isArray(value.buckets) ||
+    !isNonNegativeInteger(value.low_quality_document_count)
+  ) {
+    return invalidContract();
+  }
+
+  return {
+    scored_document_count: value.scored_document_count,
+    mean_score: value.mean_score,
+    buckets: value.buckets.map(parseBucket),
+    low_quality_document_count: value.low_quality_document_count,
+  };
+}
+
+function parseProcessing(value: unknown): ProcessingMetricsApi {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["failed_document_count", "duplicate_document_count"]) ||
+    !isNonNegativeInteger(value.failed_document_count) ||
+    !isNonNegativeInteger(value.duplicate_document_count)
+  ) {
+    return invalidContract();
+  }
+
+  return {
+    failed_document_count: value.failed_document_count,
+    duplicate_document_count: value.duplicate_document_count,
   };
 }
 
 export function parseQualityDashboardResponse(value: unknown): QualityDashboardApi {
   if (
     !isRecord(value) ||
-    !isRfc3339(value.generated_at) ||
-    !isRecord(value.scale) ||
-    !isNonNegativeInteger(value.scale.document_count) ||
-    !isNonNegativeInteger(value.scale.chunk_count) ||
-    !isNonNegativeInteger(value.scale.tenant_count) ||
-    !isRecord(value.quality) ||
-    !(value.quality.average_score === null || isScore(value.quality.average_score)) ||
-    !Array.isArray(value.quality.distribution) ||
-    !isRecord(value.processing) ||
-    !isNonNegativeInteger(value.processing.parse_failed_document_count) ||
-    !isNonNegativeInteger(value.processing.deduplication_hit_count)
+    !hasExactKeys(value, ["data_scale", "quality", "processing"])
   ) {
-    throw new Error(invalidDashboardContractMessage);
+    return invalidContract();
   }
 
   return {
-    generated_at: value.generated_at,
-    scale: {
-      document_count: value.scale.document_count,
-      chunk_count: value.scale.chunk_count,
-      tenant_count: value.scale.tenant_count,
-    },
-    quality: {
-      average_score: value.quality.average_score,
-      distribution: value.quality.distribution.map(parseBucket),
-    },
-    processing: {
-      parse_failed_document_count: value.processing.parse_failed_document_count,
-      deduplication_hit_count: value.processing.deduplication_hit_count,
-    },
+    data_scale: parseDataScale(value.data_scale),
+    quality: parseQuality(value.quality),
+    processing: parseProcessing(value.processing),
   };
 }
 
 export const qualityDashboardApi = {
-  /**
-   * Dashboard data source. Renders the mock payload until the B window freezes
-   * the operations API contract; at integration time replace the body with:
-   *
-   *   const payload = await request<unknown>("/operations/quality-dashboard", {
-   *     method: "GET",
-   *     cache: "no-store",
-   *   });
-   *   return parseQualityDashboardResponse(payload);
-   */
-  fetch: async (): Promise<QualityDashboardApi> => fetchQualityDashboardMock(),
-};
+  fetch: async (signal: AbortSignal): Promise<QualityDashboardApi> => {
+    const payload = await request<unknown>("/admin/quality-dashboard", {
+      method: "GET",
+      cache: "no-store",
+      signal,
+    });
 
-export function fetchQualityDashboardMock(): Promise<QualityDashboardApi> {
-  return Promise.resolve(mockQualityDashboard);
-}
+    return parseQualityDashboardResponse(payload);
+  },
+};

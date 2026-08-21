@@ -13,102 +13,124 @@ export function formatCount(value: number): string {
   return numberFormatter.format(value);
 }
 
-export function formatGeneratedAt(value: string): string {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) {
-    return "";
-  }
-  const formatter = new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-  return formatter.format(date);
-}
-
-function formatBucketLabel(min: number, max: number): string {
-  return `${min.toFixed(1)}–${max.toFixed(1)}`;
-}
-
-function bucketShadeStep(min: number): number {
-  if (min >= 0.8) {
-    return 4;
-  }
-  if (min >= 0.6) {
+function bucketShadeStep(lowerBound: number): number {
+  if (lowerBound >= 0.75) {
     return 3;
   }
-  if (min >= 0.4) {
+  if (lowerBound >= 0.5) {
     return 2;
   }
-  if (min >= 0.2) {
+  if (lowerBound >= 0.25) {
     return 1;
   }
   return 0;
 }
 
 function mapDistribution(dashboard: QualityDashboardApi): QualityDistributionViewModel {
-  const total = dashboard.quality.distribution.reduce((sum, bucket) => sum + bucket.document_count, 0);
-
-  const buckets: QualityBucketViewModel[] = dashboard.quality.distribution.map((bucket) => ({
-    uiKey: `${bucket.min}-${bucket.max}`,
-    label: formatBucketLabel(bucket.min, bucket.max),
-    countLabel: formatCount(bucket.document_count),
-    ratio: total > 0 ? bucket.document_count / total : 0,
-    shadeStep: bucketShadeStep(bucket.min),
+  const scoredDocumentCount = dashboard.quality.scored_document_count;
+  const buckets: QualityBucketViewModel[] = dashboard.quality.buckets.map((bucket) => ({
+    uiKey: `${bucket.label}:${bucket.lower_bound}:${bucket.upper_bound}`,
+    label: bucket.label,
+    countLabel: formatCount(bucket.count),
+    ratio:
+      scoredDocumentCount > 0 ? Math.min(bucket.count / scoredDocumentCount, 1) : 0,
+    shadeStep: bucketShadeStep(bucket.lower_bound),
   }));
 
   return {
-    totalLabel: `${formatCount(total)} 份文档`,
+    totalLabel: `${formatCount(scoredDocumentCount)} 份已评分文档`,
     buckets,
   };
 }
 
-function scaleMetric(uiKey: string, label: string, value: number, hint?: string): MetricCardViewModel {
-  return { uiKey, label, valueLabel: formatCount(value), hint };
+function metric(
+  uiKey: string,
+  label: string,
+  value: number,
+  hint?: string,
+  tone?: MetricTone,
+): MetricCardViewModel {
+  return { uiKey, label, valueLabel: formatCount(value), hint, tone };
 }
 
-export function mapQualityDashboardToViewModel(dashboard: QualityDashboardApi): QualityDashboardViewModel {
-  const qualityAverageMetric: MetricCardViewModel = {
-    uiKey: "average-quality-score",
+function warningWhenPositive(value: number): MetricTone {
+  return value > 0 ? "warning" : "neutral";
+}
+
+function isEmptyDashboard(dashboard: QualityDashboardApi): boolean {
+  return (
+    dashboard.data_scale.document_count === 0 &&
+    dashboard.data_scale.chunk_count === 0 &&
+    Object.values(dashboard.data_scale.source_type_counts).every((count) => count === 0) &&
+    dashboard.quality.scored_document_count === 0 &&
+    dashboard.quality.mean_score === null &&
+    dashboard.quality.low_quality_document_count === 0 &&
+    dashboard.quality.buckets.every((bucket) => bucket.count === 0) &&
+    dashboard.processing.failed_document_count === 0 &&
+    dashboard.processing.duplicate_document_count === 0
+  );
+}
+
+export function mapQualityDashboardToViewModel(
+  dashboard: QualityDashboardApi,
+): QualityDashboardViewModel {
+  const sourceTypeMetrics = Object.entries(dashboard.data_scale.source_type_counts)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([sourceType, count]) =>
+      metric(`source-type:${sourceType}`, sourceType, count, "有效文档来源类型"),
+    );
+
+  const meanScoreMetric: MetricCardViewModel = {
+    uiKey: "mean-quality-score",
     label: "平均质量分",
-    valueLabel: dashboard.quality.average_score === null ? "—" : dashboard.quality.average_score.toFixed(2),
-    hint: dashboard.quality.average_score === null ? "尚无已评分文档" : "文档级 quality_score 均值",
+    valueLabel:
+      dashboard.quality.mean_score === null
+        ? "暂无评分"
+        : dashboard.quality.mean_score.toFixed(2),
+    hint:
+      dashboard.quality.mean_score === null
+        ? "当前文档尚未产生质量评分"
+        : "已评分文档的质量分均值",
   };
 
-  const distribution = mapDistribution(dashboard);
-  const isEmpty =
-    dashboard.scale.document_count === 0 &&
-    dashboard.scale.chunk_count === 0 &&
-    distribution.buckets.every((bucket) => bucket.ratio === 0);
-
-  const processingTone = (metric: number): MetricTone => (metric > 0 ? "warning" : "neutral");
-
   return {
-    isEmpty,
-    updatedAtLabel: formatGeneratedAt(dashboard.generated_at),
+    isEmpty: isEmptyDashboard(dashboard),
     scaleMetrics: [
-      scaleMetric("document-count", "文档数", dashboard.scale.document_count, "已入库且当前有效"),
-      scaleMetric("chunk-count", "Chunk 数", dashboard.scale.chunk_count, "检索切片总量"),
-      scaleMetric("tenant-count", "租户数", dashboard.scale.tenant_count, "隔离数据空间"),
+      metric("document-count", "文档数", dashboard.data_scale.document_count, "当前有效文档"),
+      metric("chunk-count", "Chunk 数", dashboard.data_scale.chunk_count, "有效文档的检索切片"),
     ],
-    qualityAverageMetric,
-    distribution,
+    sourceTypeMetrics,
+    qualityMetrics: [
+      metric(
+        "scored-document-count",
+        "已评分文档数",
+        dashboard.quality.scored_document_count,
+        "具有质量评分的有效文档",
+      ),
+      meanScoreMetric,
+      metric(
+        "low-quality-document-count",
+        "低质量文档数",
+        dashboard.quality.low_quality_document_count,
+        "质量分低于 0.5",
+        warningWhenPositive(dashboard.quality.low_quality_document_count),
+      ),
+    ],
+    distribution: mapDistribution(dashboard),
     processingMetrics: [
-      {
-        uiKey: "parse-failed",
-        label: "解析失败文档数",
-        valueLabel: formatCount(dashboard.processing.parse_failed_document_count),
-        hint: "解析失败已标记，不进入检索",
-        tone: processingTone(dashboard.processing.parse_failed_document_count),
-      },
-      {
-        uiKey: "dedup-hits",
-        label: "去重命中数",
-        valueLabel: formatCount(dashboard.processing.deduplication_hit_count),
-        hint: "SimHash 近重复命中，已保留权威版本",
-      },
+      metric(
+        "failed-document-count",
+        "失败文档数",
+        dashboard.processing.failed_document_count,
+        "当前处于失败状态的有效文档",
+        warningWhenPositive(dashboard.processing.failed_document_count),
+      ),
+      metric(
+        "duplicate-document-count",
+        "重复文档数",
+        dashboard.processing.duplicate_document_count,
+        "入库时被判定为近重复的文档",
+      ),
     ],
   };
 }

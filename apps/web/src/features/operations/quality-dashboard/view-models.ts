@@ -10,12 +10,11 @@ export type MetricCardViewModel = {
 
 export type QualityBucketViewModel = {
   uiKey: string;
-  /** Band label such as "0.8–1.0". */
   label: string;
   countLabel: string;
-  /** Share of the total document count, 0..1; drives the bar width. */
+  /** Share of scored documents, clamped to 0..1; drives the bar width. */
   ratio: number;
-  /** 0..4 sequential shade step for the band. */
+  /** 0..3 score-position shade step. */
   shadeStep: number;
 };
 
@@ -26,9 +25,9 @@ export type QualityDistributionViewModel = {
 
 export type QualityDashboardViewModel = {
   isEmpty: boolean;
-  updatedAtLabel: string;
   scaleMetrics: MetricCardViewModel[];
-  qualityAverageMetric: MetricCardViewModel;
+  sourceTypeMetrics: MetricCardViewModel[];
+  qualityMetrics: MetricCardViewModel[];
   distribution: QualityDistributionViewModel;
   processingMetrics: MetricCardViewModel[];
 };

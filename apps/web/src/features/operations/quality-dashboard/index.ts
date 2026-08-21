@@ -1,8 +1,13 @@
 export { parseQualityDashboardResponse, qualityDashboardApi } from "./api";
-export type { QualityBucketApi, QualityDashboardApi } from "./api-types";
+export type {
+  DataScaleMetricsApi,
+  ProcessingMetricsApi,
+  QualityBucketApi,
+  QualityDashboardApi,
+  QualityMetricsApi,
+} from "./api-types";
 export {
   formatCount,
-  formatGeneratedAt,
   mapQualityDashboardToViewModel,
 } from "./mappers";
 export { MetricCard, type MetricCardProps } from "./metric-card";
