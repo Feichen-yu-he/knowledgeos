@@ -33,6 +33,11 @@ from repositories.database import ChunkRecord, DocumentRecord, DocumentStatus, m
 logger = logging.getLogger(__name__)
 
 
+def _make_qdrant_client(settings: Settings) -> QdrantClient:
+    api_key = settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None
+    return QdrantClient(url=settings.qdrant_url, api_key=api_key)
+
+
 async def rebuild_collection(
     settings: Settings,
     *,
@@ -47,18 +52,29 @@ async def rebuild_collection(
     excluded (``metadata_json.is_parent`` is not ``true``) because they are
     context-expansion units stored in PostgreSQL only, never vector-indexed.
     """
-    qdrant = client or QdrantClient(url=settings.qdrant_url)
     if new_collection_name != settings.qdrant_expected_physical_collection_name:
         raise ProcessingError(
             "rebuild_failed", "rebuild target does not match configured physical collection"
         )
-    if qdrant.collection_exists(new_collection_name):
+    qdrant = client or _make_qdrant_client(settings)
+    try:
+        collection_exists = await asyncio.to_thread(qdrant.collection_exists, new_collection_name)
+    except Exception as error:
+        raise ProcessingError(
+            "rebuild_failed", "Qdrant rebuild target existence check failed"
+        ) from error
+    if collection_exists:
         raise ProcessingError("rebuild_failed", f"collection {new_collection_name} already exists")
-    await asyncio.to_thread(
-        qdrant.create_collection,
-        collection_name=new_collection_name,
-        vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
-    )
+    try:
+        await asyncio.to_thread(
+            qdrant.create_collection,
+            collection_name=new_collection_name,
+            vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+        )
+    except Exception as error:
+        raise ProcessingError(
+            "rebuild_failed", "Qdrant rebuild target collection creation failed"
+        ) from error
     embedder = embedder_factory(settings)
     await asyncio.to_thread(embedder.warmup)
     repository, engine = repository_factory(settings.database_url)
@@ -105,9 +121,17 @@ async def rebuild_collection(
                 )
                 for chunk, vector in zip(chunks, vectors, strict=True)
             ]
-            await asyncio.to_thread(
-                qdrant.upsert, collection_name=new_collection_name, points=points, wait=True
-            )
+            try:
+                await asyncio.to_thread(
+                    qdrant.upsert,
+                    collection_name=new_collection_name,
+                    points=points,
+                    wait=True,
+                )
+            except Exception as error:
+                raise ProcessingError(
+                    "rebuild_failed", "Qdrant rebuild point upsert failed"
+                ) from error
             total_chunks += len(chunks)
         lifecycle = QdrantLifecycle(settings, qdrant)
         stats = await lifecycle.validate_physical(
@@ -148,8 +172,13 @@ def main() -> None:
     parser.add_argument("--to", metavar="COLLECTION", help="Target collection for --switch-alias")
     args = parser.parse_args()
     settings = get_settings()
-    client = QdrantClient(url=settings.qdrant_url)
     if args.rebuild:
+        if args.rebuild != settings.qdrant_expected_physical_collection_name:
+            raise ProcessingError(
+                "rebuild_failed",
+                "rebuild target does not match configured physical collection",
+            )
+        client = _make_qdrant_client(settings)
         result = asyncio.run(
             rebuild_collection(settings, new_collection_name=args.rebuild, client=client)
         )
@@ -159,6 +188,7 @@ def main() -> None:
             parser.error("--switch-alias must equal configured Qdrant Alias")
         if not args.to:
             parser.error("--switch-alias requires --to")
+        client = _make_qdrant_client(settings)
         asyncio.run(switch_alias(settings, target_collection=args.to, client=client))
         print(f"alias {settings.qdrant_collection_name} -> {args.to}")
     else:

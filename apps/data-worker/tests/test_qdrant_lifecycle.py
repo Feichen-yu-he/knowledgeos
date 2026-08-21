@@ -136,7 +136,7 @@ class FakeQdrantClient:
             raise asyncio.CancelledError
 
 
-def collection_info(params: VectorParams) -> object:
+def collection_info(params: object) -> object:
     return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=params)))
 
 
@@ -288,6 +288,22 @@ async def test_target_requires_one_dense_cosine_1024_vector() -> None:
         "knowledgeos-bge-m3-v1",
         VectorParams(size=768, distance=Distance.DOT),
     )
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(raised.value, "one 1024-dimensional cosine vector")
+
+
+@pytest.mark.asyncio
+async def test_target_rejects_named_vector_mapping() -> None:
+    client = FakeQdrantClient()
+    add_correct_alias(client)
+    add_expected_collection(client)
+    named_vectors: dict[str, VectorParams] = {
+        "dense": VectorParams(size=1024, distance=Distance.COSINE)
+    }
+    client.collection_info["knowledgeos-bge-m3-v1"] = collection_info(named_vectors)
 
     with pytest.raises(ProcessingError) as raised:
         await QdrantLifecycle(Settings(), client).validate_runtime_alias()

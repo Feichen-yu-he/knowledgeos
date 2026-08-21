@@ -68,6 +68,13 @@ EMBEDDING_MODEL_VERSION=bge-m3-v2 \
 uv run python src/rebuild_collection.py --rebuild knowledgeos-bge-m3-v2
 ```
 
+If rebuild fails after creating the physical target or after writing only some points, the
+partial target is deliberately retained for inspection. An automatic rerun refuses to
+overwrite that existing Collection. Keep the live Alias unchanged, inspect the retained
+target and failure cause, then perform any cleanup or recovery as an explicit operator
+action only after confirming snapshot and rollback requirements. The rebuild tool never
+deletes a Collection automatically.
+
 After count and payload-version validation and after persisting the v2 deployment configuration, switch the Alias atomically and verify it by readback:
 
 ```bash

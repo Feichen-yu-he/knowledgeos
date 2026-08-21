@@ -1,4 +1,5 @@
 import sys
+import threading
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -38,20 +39,36 @@ class FakeClient:
         self.created: list[str] = []
         self.upserts: list[tuple[str, list[PointStruct]]] = []
         self.count_calls: list[tuple[str, Filter | None, bool]] = []
+        self.count_results: list[int] = []
         self.aliases: dict[str, str] = {}
         self.physical_collections: set[str] = set()
         self.collection_counts: dict[str, int] = {}
         self.collection_version_counts: dict[tuple[str, str], int] = {}
+        self.collection_exists_error: Exception | None = None
+        self.create_collection_error: Exception | None = None
+        self.upsert_error: Exception | None = None
+        self.collection_exists_thread_id: int | None = None
+        self.create_collection_thread_id: int | None = None
+        self.upsert_thread_id: int | None = None
 
     def collection_exists(self, name: str) -> bool:
+        self.collection_exists_thread_id = threading.get_ident()
+        if self.collection_exists_error is not None:
+            raise self.collection_exists_error
         return self._exists
 
     def create_collection(self, **kwargs: object) -> None:
+        self.create_collection_thread_id = threading.get_ident()
+        if self.create_collection_error is not None:
+            raise self.create_collection_error
         collection_name = str(kwargs["collection_name"])
         self.created.append(collection_name)
         self.physical_collections.add(collection_name)
 
     def upsert(self, *, collection_name: str, points: list, wait: bool) -> None:
+        self.upsert_thread_id = threading.get_ident()
+        if self.upsert_error is not None:
+            raise self.upsert_error
         self.upserts.append((collection_name, points))
 
     def get_collection(self, name: str) -> object:
@@ -97,6 +114,7 @@ class FakeClient:
             count = self.collection_version_counts.get((name, str(condition.match.value)), count)
             if self.version_count_override is not None:
                 count = self.version_count_override
+        self.count_results.append(count)
         return SimpleNamespace(count=count)
 
     def update_collection_aliases(self, change_aliases_operations: list[object]) -> None:
@@ -147,6 +165,63 @@ def test_cli_rejects_alias_other_than_configured_name_without_switching(
     assert switch_calls == []
 
 
+@pytest.mark.parametrize("api_key", [None, "qdrant-test-secret"])
+@pytest.mark.parametrize("operation", ["rebuild", "switch"])
+def test_cli_forwards_url_and_revealed_optional_api_key_to_qdrant_client(
+    operation: str,
+    api_key: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client_kwargs: list[dict[str, object]] = []
+    constructed_client = object()
+    received_clients: list[object] = []
+
+    def construct_client(**kwargs: object) -> object:
+        client_kwargs.append(kwargs)
+        return constructed_client
+
+    async def record_rebuild(
+        settings: Settings,
+        *,
+        new_collection_name: str,
+        client: object,
+    ) -> dict[str, int]:
+        received_clients.append(client)
+        return {"documents": 0, "chunks": 0}
+
+    async def record_switch(
+        settings: Settings,
+        *,
+        target_collection: str,
+        client: object,
+    ) -> None:
+        received_clients.append(client)
+
+    arguments = (
+        ["rebuild_collection.py", "--rebuild", "knowledgeos-bge-m3-v1"]
+        if operation == "rebuild"
+        else [
+            "rebuild_collection.py",
+            "--switch-alias",
+            "knowledgeos-bge-m3-current",
+            "--to",
+            "knowledgeos-bge-m3-v1",
+        ]
+    )
+    settings = Settings(qdrant_api_key=api_key)
+    monkeypatch.setattr(rebuild_module, "configure_logging", lambda: None)
+    monkeypatch.setattr(rebuild_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(rebuild_module, "QdrantClient", construct_client)
+    monkeypatch.setattr(rebuild_module, "rebuild_collection", record_rebuild)
+    monkeypatch.setattr(rebuild_module, "switch_alias", record_switch)
+    monkeypatch.setattr(sys, "argv", arguments)
+
+    rebuild_module.main()
+
+    assert client_kwargs == [{"url": settings.qdrant_url, "api_key": api_key}]
+    assert received_clients == [constructed_client]
+
+
 async def test_rollback_v2_to_v1_uses_restored_v1_settings() -> None:
     client = FakeClient()
     client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v2"
@@ -170,6 +245,80 @@ async def test_rebuild_refuses_existing_collection() -> None:
         await rebuild_collection(
             Settings(), new_collection_name="knowledgeos-bge-m3-v1", client=client
         )
+
+
+async def test_rebuild_rejects_target_before_constructing_client_or_factories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"client": 0, "embedder": 0, "warmup": 0, "repository": 0}
+
+    class GuardEmbedder(FakeEmbedder):
+        def warmup(self) -> None:
+            calls["warmup"] += 1
+
+    def construct_client(**kwargs: object) -> object:
+        calls["client"] += 1
+        return object()
+
+    def construct_embedder(settings: Settings) -> GuardEmbedder:
+        calls["embedder"] += 1
+        return GuardEmbedder(settings)
+
+    def construct_repository(database_url: str) -> tuple["FakeRepository", "FakeEngine"]:
+        calls["repository"] += 1
+        return FakeRepository(Document(), Chunk()), FakeEngine()
+
+    monkeypatch.setattr(rebuild_module, "QdrantClient", construct_client)
+
+    with pytest.raises(ProcessingError) as raised:
+        await rebuild_collection(
+            v2_settings(),
+            new_collection_name="knowledgeos-bge-m3-v3",
+            embedder_factory=construct_embedder,
+            repository_factory=construct_repository,
+        )
+
+    assert raised.value.code == "rebuild_failed"
+    assert raised.value.safe_message == (
+        "rebuild target does not match configured physical collection"
+    )
+    assert calls == {"client": 0, "embedder": 0, "warmup": 0, "repository": 0}
+
+
+async def test_rebuild_wraps_collection_exists_failure_with_safe_error() -> None:
+    transport_error = PermissionError("authorization header qdrant-secret rejected")
+    client = FakeClient()
+    client.collection_exists_error = transport_error
+
+    with pytest.raises(ProcessingError) as raised:
+        await rebuild_collection(
+            Settings(),
+            new_collection_name="knowledgeos-bge-m3-v1",
+            client=client,
+        )
+
+    assert raised.value.code == "rebuild_failed"
+    assert raised.value.safe_message == "Qdrant rebuild target existence check failed"
+    assert raised.value.__cause__ is transport_error
+    assert client.collection_exists_thread_id != threading.get_ident()
+
+
+async def test_rebuild_wraps_collection_creation_failure_with_safe_error() -> None:
+    transport_error = ConnectionError("https://qdrant.internal/private failed")
+    client = FakeClient()
+    client.create_collection_error = transport_error
+
+    with pytest.raises(ProcessingError) as raised:
+        await rebuild_collection(
+            Settings(),
+            new_collection_name="knowledgeos-bge-m3-v1",
+            client=client,
+        )
+
+    assert raised.value.code == "rebuild_failed"
+    assert raised.value.safe_message == "Qdrant rebuild target collection creation failed"
+    assert raised.value.__cause__ is transport_error
+    assert client.create_collection_thread_id != threading.get_ident()
 
 
 @dataclass
@@ -271,6 +420,12 @@ def fake_repository_factory(document: Document, chunk: Chunk):
     return factory
 
 
+def empty_repository_factory(database_url: str) -> tuple[FakeRepository, FakeEngine]:
+    repository = FakeRepository(Document(), Chunk())
+    repository.session_factory = FakeSessionFactory([[]])
+    return repository, FakeEngine()
+
+
 async def test_v2_rebuild_forces_v2_payload_and_validates_total_and_version_counts() -> None:
     document, chunk = Document(), Chunk()
     client = FakeClient()
@@ -300,6 +455,55 @@ async def test_v2_rebuild_forces_v2_payload_and_validates_total_and_version_coun
             )
         ]
     )
+
+
+async def test_zero_chunk_rebuild_validates_exact_zero_counts_and_succeeds() -> None:
+    client = FakeClient()
+
+    result = await rebuild_collection(
+        v2_settings(),
+        new_collection_name="knowledgeos-bge-m3-v2",
+        client=client,
+        embedder_factory=FakeEmbedder,
+        repository_factory=empty_repository_factory,
+    )
+
+    assert result == {"documents": 0, "chunks": 0}
+    assert client.upserts == []
+    assert client.count_results == [0, 0]
+    assert client.count_calls[0] == ("knowledgeos-bge-m3-v2", None, True)
+    collection_name, version_filter, exact = client.count_calls[1]
+    assert collection_name == "knowledgeos-bge-m3-v2"
+    assert exact is True
+    assert version_filter == Filter(
+        must=[
+            FieldCondition(
+                key="embedding_model_version",
+                match=MatchValue(value="bge-m3-v2"),
+            )
+        ]
+    )
+
+
+async def test_rebuild_wraps_upsert_failure_with_safe_error() -> None:
+    transport_error = PermissionError("api key qdrant-secret rejected")
+    client = FakeClient()
+    client.upsert_error = transport_error
+    document, chunk = Document(), Chunk()
+
+    with pytest.raises(ProcessingError) as raised:
+        await rebuild_collection(
+            v2_settings(),
+            new_collection_name="knowledgeos-bge-m3-v2",
+            client=client,
+            embedder_factory=FakeEmbedder,
+            repository_factory=fake_repository_factory(document, chunk),
+        )
+
+    assert raised.value.code == "rebuild_failed"
+    assert raised.value.safe_message == "Qdrant rebuild point upsert failed"
+    assert raised.value.__cause__ is transport_error
+    assert client.upsert_thread_id != threading.get_ident()
 
 
 async def test_rebuild_refuses_destination_other_than_configured_physical_name() -> None:
