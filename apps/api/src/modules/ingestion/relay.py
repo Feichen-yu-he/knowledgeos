@@ -11,7 +11,6 @@ import socket
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -34,6 +33,7 @@ class DispatchResult:
     claimed: int
     published: int
     failed: int
+    lost_lease: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,8 +52,7 @@ class OutboxRepository(Protocol):
         self,
         *,
         owner: str,
-        now: datetime,
-        lease_expires_at: datetime,
+        lease_seconds: float,
         batch_size: int,
     ) -> list[ClaimedOutbox]: ...
 
@@ -62,22 +61,20 @@ class OutboxRepository(Protocol):
         *,
         job_id: UUID,
         owner: str,
-        attempted_at: datetime,
-        next_attempt_at: datetime,
+        retry_delay_seconds: float,
         error: str,
-    ) -> None: ...
+    ) -> bool: ...
 
     async def record_published(
         self,
         *,
         job_id: UUID,
         owner: str,
-        attempted_at: datetime,
-        next_attempt_at: datetime,
+        republish_delay_seconds: float,
         stream_id: str,
-    ) -> None: ...
+    ) -> bool: ...
 
-    async def mark_completed(self, *, now: datetime) -> int: ...
+    async def mark_completed(self) -> int: ...
 
     async def backfill_queued(self, *, batch_size: int) -> int: ...
 
@@ -123,40 +120,75 @@ class IngestionOutboxRelay:
         self.republish_seconds = republish_seconds
         self.publish_timeout_seconds = publish_timeout_seconds
 
-    async def dispatch_once(self, *, now: datetime) -> DispatchResult:
+    async def dispatch_once(self) -> DispatchResult:
         claimed = await self.repository.claim_due(
             owner=self.owner,
-            now=now,
-            lease_expires_at=now + timedelta(seconds=self.lease_seconds),
+            lease_seconds=self.lease_seconds,
             batch_size=self.batch_size,
         )
-        outcomes = await asyncio.gather(*(self._deliver(item=item, now=now) for item in claimed))
+        outcomes = await asyncio.gather(*(self._deliver(item=item) for item in claimed))
         published = sum(outcome[0] for outcome in outcomes)
         failed = sum(outcome[1] for outcome in outcomes)
-        return DispatchResult(claimed=len(claimed), published=published, failed=failed)
+        lost_lease = sum(outcome[2] for outcome in outcomes)
+        return DispatchResult(
+            claimed=len(claimed),
+            published=published,
+            failed=failed,
+            lost_lease=lost_lease,
+        )
 
-    async def _deliver(self, *, item: ClaimedOutbox, now: datetime) -> tuple[int, int]:
+    async def _deliver(self, *, item: ClaimedOutbox) -> tuple[int, int, int]:
+        started_at = time.perf_counter()
         try:
             async with asyncio.timeout(self.publish_timeout_seconds):
                 stream_id = await self.publisher.publish(item.payload)
         except Exception as error:
             delay = self._retry_delay(failure_count=item.failure_count)
-            await self.repository.record_failed(
+            recorded = await self.repository.record_failed(
                 job_id=item.job_id,
                 owner=self.owner,
-                attempted_at=now,
-                next_attempt_at=now + timedelta(seconds=delay),
+                retry_delay_seconds=delay,
                 error=sanitize_delivery_error(error),
             )
-            return 0, 1
-        await self.repository.record_published(
+            self._log_delivery(
+                job_id=item.job_id,
+                outcome="failed",
+                started_at=started_at,
+                lost_lease=not recorded,
+            )
+            return (0, 1, 0) if recorded else (0, 0, 1)
+        recorded = await self.repository.record_published(
             job_id=item.job_id,
             owner=self.owner,
-            attempted_at=now,
-            next_attempt_at=now + timedelta(seconds=self.republish_seconds),
+            republish_delay_seconds=self.republish_seconds,
             stream_id=stream_id,
         )
-        return 1, 0
+        self._log_delivery(
+            job_id=item.job_id,
+            outcome="published",
+            started_at=started_at,
+            lost_lease=not recorded,
+        )
+        return (1, 0, 0) if recorded else (0, 0, 1)
+
+    def _log_delivery(
+        self,
+        *,
+        job_id: UUID,
+        outcome: str,
+        started_at: float,
+        lost_lease: bool,
+    ) -> None:
+        log = logger.warning if lost_lease else logger.info
+        log(
+            "ingestion_outbox_delivery owner=%s job_id=%s outcome=%s duration_ms=%.3f "
+            "lost_lease=%s",
+            self.owner,
+            job_id,
+            outcome,
+            (time.perf_counter() - started_at) * 1000,
+            str(lost_lease).lower(),
+        )
 
     def _retry_delay(self, *, failure_count: int) -> float:
         if self.retry_base_seconds >= self.retry_max_seconds:
@@ -168,8 +200,8 @@ class IngestionOutboxRelay:
             return self.retry_max_seconds
         return math.ldexp(self.retry_base_seconds, failure_count)
 
-    async def maintain_once(self, *, now: datetime) -> MaintenanceResult:
-        completed = await self.repository.mark_completed(now=now)
+    async def maintain_once(self) -> MaintenanceResult:
+        completed = await self.repository.mark_completed()
         backfilled = await self.repository.backfill_queued(batch_size=self.batch_size)
         metrics = await self.repository.metrics()
         return MaintenanceResult(
@@ -188,11 +220,10 @@ async def relay_forever(
 ) -> None:
     next_maintenance_at = 0.0
     while True:
-        now = datetime.now(UTC)
         monotonic_now = time.monotonic()
         if monotonic_now >= next_maintenance_at:
             try:
-                maintenance = await relay.maintain_once(now=now)
+                maintenance = await relay.maintain_once()
                 metrics = maintenance.metrics
                 logger.info(
                     "ingestion_outbox_maintenance completed=%s backfilled=%s backlog=%s "
@@ -209,13 +240,14 @@ async def relay_forever(
                 logger.exception("ingestion_outbox_maintenance_failed")
             next_maintenance_at = monotonic_now + compensation_seconds
         try:
-            result = await relay.dispatch_once(now=now)
+            result = await relay.dispatch_once()
             if result.claimed:
                 logger.info(
-                    "ingestion_outbox_dispatch claimed=%s published=%s failed=%s",
+                    "ingestion_outbox_dispatch claimed=%s published=%s failed=%s lost_lease=%s",
                     result.claimed,
                     result.published,
                     result.failed,
+                    result.lost_lease,
                 )
         except Exception:
             logger.exception("ingestion_outbox_dispatch_failed")

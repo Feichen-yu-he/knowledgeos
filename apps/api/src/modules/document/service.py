@@ -423,10 +423,12 @@ async def retry_document_ingestion(
 ) -> IngestionJobResponse:
     """Append a reprocess task only when the current failed document's latest task also failed."""
     document = await session.scalar(
-        select(Document).where(
+        select(Document)
+        .where(
             Document.id == document_id,
             Document.tenant_id == current_user.auth.tenant_id,
         )
+        .with_for_update()
     )
     if document is None:
         raise DocumentNotFoundError

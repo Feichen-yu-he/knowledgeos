@@ -12,16 +12,22 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import OperationalError
 
+from api.schemas.document import IngestionJobResponse
 from clients.ingestion_queue import get_ingestion_queue
 from clients.object_storage import ObjectStorageError, get_object_storage_client
 from core.config import get_settings
 from core.security import create_access_token
 from main import app
 from modules.document.models import Document, DocumentSourceType, DocumentStatus
-from modules.document.service import upload_document, validate_upload
+from modules.document.service import (
+    DocumentRetryConflictError,
+    retry_document_ingestion,
+    upload_document,
+    validate_upload,
+)
 from modules.identity.auth_service import AuthContext, CurrentUser
 from modules.identity.models import Role, RoleStatus, User, UserRole, UserStatus
 from modules.ingestion.models import IngestionJob, IngestionJobStatus, IngestionJobType
@@ -33,6 +39,7 @@ from modules.ingestion.outbox import (
     stage_ingestion_outbox,
 )
 from modules.ingestion.outbox_repository import PostgresOutboxRepository
+from modules.ingestion.relay import ClaimedOutbox, IngestionOutboxRelay
 from modules.knowledge_base.models import (
     KnowledgeBase,
     KnowledgeBaseMember,
@@ -1104,6 +1111,102 @@ async def test_supported_document_types_document_listing_and_failed_retry(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_manual_retries_create_only_one_job_and_outbox(
+    knowledge_base_test_data: KnowledgeBaseTestData,
+) -> None:
+    document_id = knowledge_base_test_data.ready_document_id
+    failed_job = IngestionJob(
+        id=uuid4(),
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=document_id,
+        job_type=IngestionJobType.INGEST,
+        status=IngestionJobStatus.FAILED,
+        current_stage="failed",
+        error_code="parse_failed",
+        error_message="Parser failed",
+    )
+    async with AsyncSessionLocal() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.FAILED
+        document.failure_reason = "parser failed"
+        session.add(failed_job)
+        await session.commit()
+
+    lock_attempts = 0
+    lock_attempts_guard = asyncio.Lock()
+    both_transactions_ready_to_lock = asyncio.Event()
+
+    async def attempt_retry(trace_id: str) -> IngestionJobResponse | DocumentRetryConflictError:
+        nonlocal lock_attempts
+        async with AsyncSessionLocal() as session:
+            user = await session.get(User, knowledge_base_test_data.admin_user_id)
+            tenant = await session.get(Tenant, knowledge_base_test_data.tenant_id)
+            assert user is not None and tenant is not None
+            current_user = CurrentUser(
+                user=user,
+                tenant=tenant,
+                auth=AuthContext(
+                    user_id=user.id,
+                    tenant_id=tenant.id,
+                    user_status=user.status,
+                    role_codes=("admin",),
+                    trace_id=trace_id,
+                ),
+            )
+            original_scalar = session.scalar
+            first_scalar_call = True
+
+            async def barrier_before_document_lock(*args: object, **kwargs: object) -> object:
+                nonlocal first_scalar_call, lock_attempts
+                if first_scalar_call:
+                    first_scalar_call = False
+                    async with lock_attempts_guard:
+                        lock_attempts += 1
+                        if lock_attempts == 2:
+                            both_transactions_ready_to_lock.set()
+                    await both_transactions_ready_to_lock.wait()
+                return await original_scalar(*args, **kwargs)
+
+            session.scalar = barrier_before_document_lock  # type: ignore[method-assign]
+            try:
+                return await retry_document_ingestion(
+                    session,
+                    current_user=current_user,
+                    document_id=document_id,
+                )
+            except DocumentRetryConflictError as error:
+                return error
+
+    results = await asyncio.gather(attempt_retry("retry-a"), attempt_retry("retry-b"))
+
+    assert sum(isinstance(result, IngestionJobResponse) for result in results) == 1
+    assert sum(isinstance(result, DocumentRetryConflictError) for result in results) == 1
+    async with AsyncSessionLocal() as session:
+        retry_jobs = list(
+            (
+                await session.scalars(
+                    select(IngestionJob).where(
+                        IngestionJob.document_id == document_id,
+                        IngestionJob.job_type == IngestionJobType.REPROCESS,
+                    )
+                )
+            ).all()
+        )
+        outbox_job_ids = list(
+            (
+                await session.scalars(
+                    select(IngestionJobOutbox.job_id).where(
+                        IngestionJobOutbox.job_id.in_([job.id for job in retry_jobs])
+                    )
+                )
+            ).all()
+        )
+    assert len(retry_jobs) == 1
+    assert outbox_job_ids == [retry_jobs[0].id]
+
+
+@pytest.mark.asyncio
 async def test_database_failure_compensates_uploaded_object(
     knowledge_base_test_data: KnowledgeBaseTestData,
 ) -> None:
@@ -1242,7 +1345,6 @@ async def test_outbox_lease_redelivery_and_completion_are_durable(
         status=IngestionJobStatus.QUEUED,
         current_stage="queued",
     )
-    started_at = datetime(2026, 8, 21, 13, 0, tzinfo=UTC)
     async with AsyncSessionLocal() as session:
         session.add(job)
         await session.flush()
@@ -1251,23 +1353,38 @@ async def test_outbox_lease_redelivery_and_completion_are_durable(
             job=job,
             security_level=1,
             trace_id="lease-test",
-            occurred_at=started_at,
+            occurred_at=datetime(2000, 1, 1, tzinfo=UTC),
         )
         await session.commit()
 
     first_repository = PostgresOutboxRepository(AsyncSessionLocal)
     second_repository = PostgresOutboxRepository(AsyncSessionLocal)
+
+    async def claim_eventually(
+        repository: PostgresOutboxRepository,
+        *,
+        owner: str,
+    ) -> list[ClaimedOutbox]:
+        for _ in range(100):
+            claimed = await repository.claim_due(
+                owner=owner,
+                lease_seconds=0.5,
+                batch_size=1,
+            )
+            if claimed:
+                return claimed
+            await asyncio.sleep(0.02)
+        pytest.fail(f"outbox did not become claimable for {owner}")
+
     claims = await asyncio.gather(
         first_repository.claim_due(
             owner="relay-a",
-            now=started_at,
-            lease_expires_at=started_at + timedelta(seconds=30),
+            lease_seconds=0.5,
             batch_size=1,
         ),
         second_repository.claim_due(
             owner="relay-b",
-            now=started_at,
-            lease_expires_at=started_at + timedelta(seconds=30),
+            lease_seconds=0.5,
             batch_size=1,
         ),
     )
@@ -1276,25 +1393,27 @@ async def test_outbox_lease_redelivery_and_completion_are_durable(
     assert (
         await second_repository.claim_due(
             owner="relay-c",
-            now=started_at + timedelta(seconds=29),
-            lease_expires_at=started_at + timedelta(seconds=59),
+            lease_seconds=0.5,
             batch_size=1,
         )
         == []
     )
-    recovered_after_crash = await second_repository.claim_due(
+    recovered_after_crash = await claim_eventually(
+        second_repository,
         owner="relay-c",
-        now=started_at + timedelta(seconds=30),
-        lease_expires_at=started_at + timedelta(seconds=60),
-        batch_size=1,
     )
     assert [item.job_id for item in recovered_after_crash] == [job.id]
 
-    await first_repository.record_failed(
+    assert not await first_repository.record_failed(
+        job_id=job.id,
+        owner="relay-a",
+        retry_delay_seconds=0.05,
+        error="IngestionQueueError: stale owner",
+    )
+    assert await first_repository.record_failed(
         job_id=job.id,
         owner="relay-c",
-        attempted_at=started_at + timedelta(seconds=30),
-        next_attempt_at=started_at + timedelta(seconds=32),
+        retry_delay_seconds=0.05,
         error="IngestionQueueError: unavailable",
     )
     metrics = await first_repository.metrics()
@@ -1304,39 +1423,32 @@ async def test_outbox_lease_redelivery_and_completion_are_durable(
     assert (
         await second_repository.claim_due(
             owner="relay-b",
-            now=started_at + timedelta(seconds=31),
-            lease_expires_at=started_at + timedelta(seconds=61),
+            lease_seconds=0.5,
             batch_size=1,
         )
         == []
     )
-    retry = await second_repository.claim_due(
+    retry = await claim_eventually(
+        second_repository,
         owner="relay-b",
-        now=started_at + timedelta(seconds=32),
-        lease_expires_at=started_at + timedelta(seconds=62),
-        batch_size=1,
     )
     assert [item.job_id for item in retry] == [job.id]
     assert retry[0].failure_count == 1
-    await first_repository.record_published(
+    assert await first_repository.record_published(
         job_id=job.id,
         owner="relay-b",
-        attempted_at=started_at + timedelta(seconds=32),
-        next_attempt_at=started_at + timedelta(seconds=92),
+        republish_delay_seconds=0.05,
         stream_id="40-0",
     )
-    redelivery = await second_repository.claim_due(
+    redelivery = await claim_eventually(
+        second_repository,
         owner="relay-b",
-        now=started_at + timedelta(seconds=92),
-        lease_expires_at=started_at + timedelta(seconds=122),
-        batch_size=1,
     )
     assert [item.job_id for item in redelivery] == [job.id]
-    await second_repository.record_published(
+    assert await second_repository.record_published(
         job_id=job.id,
         owner="relay-b",
-        attempted_at=started_at + timedelta(seconds=92),
-        next_attempt_at=started_at + timedelta(seconds=152),
+        republish_delay_seconds=0.05,
         stream_id="41-0",
     )
 
@@ -1345,18 +1457,135 @@ async def test_outbox_lease_redelivery_and_completion_are_durable(
         assert stored_job is not None
         stored_job.status = IngestionJobStatus.RUNNING
         await session.commit()
-    assert await second_repository.mark_completed(now=started_at + timedelta(seconds=93)) == 1
+    assert await second_repository.mark_completed() == 1
 
     async with AsyncSessionLocal() as session:
         stored = await session.get(IngestionJobOutbox, job.id)
     assert stored is not None
-    assert stored.first_published_at == started_at + timedelta(seconds=32)
-    assert stored.last_published_at == started_at + timedelta(seconds=92)
+    assert stored.first_published_at is not None
+    assert stored.last_published_at is not None
+    assert stored.last_published_at > stored.first_published_at
     assert stored.last_stream_id == "41-0"
     assert stored.attempt_count == 3
     assert stored.failure_count == 1
     assert stored.last_error == "IngestionQueueError: unavailable"
-    assert stored.completed_at == started_at + timedelta(seconds=93)
+    assert stored.completed_at is not None
+    assert stored.completed_at >= stored.last_published_at
+    assert stored.next_attempt_at - stored.last_attempt_at == timedelta(seconds=0.05)
+    completed_metrics = await second_repository.metrics()
+    assert completed_metrics.backlog_count == 0
+    assert completed_metrics.last_error is None
+
+
+@pytest.mark.asyncio
+async def test_active_lease_survives_worker_completion_until_original_owner_writes_back(
+    knowledge_base_test_data: KnowledgeBaseTestData,
+) -> None:
+    job = IngestionJob(
+        id=uuid4(),
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=knowledge_base_test_data.ready_document_id,
+        job_type=IngestionJobType.INGEST,
+        status=IngestionJobStatus.QUEUED,
+        current_stage="queued",
+    )
+    async with AsyncSessionLocal() as session:
+        session.add(job)
+        await session.flush()
+        stage_ingestion_outbox(
+            session,
+            job=job,
+            security_level=1,
+            trace_id="active-lease-barrier",
+            occurred_at=datetime(2000, 1, 1, tzinfo=UTC),
+        )
+        await session.commit()
+
+    xadd_completed = asyncio.Event()
+    allow_relay_writeback = asyncio.Event()
+
+    class BarrierPublisher:
+        async def publish(self, payload: dict[str, str]) -> str:
+            assert payload["job_id"] == str(job.id)
+            await asyncio.sleep(0.02)
+            xadd_completed.set()
+            await allow_relay_writeback.wait()
+            return "barrier-50-0"
+
+    repository = PostgresOutboxRepository(AsyncSessionLocal)
+    relay = IngestionOutboxRelay(
+        repository=repository,
+        publisher=BarrierPublisher(),
+        owner="relay-barrier",
+        batch_size=1,
+        lease_seconds=5,
+        retry_base_seconds=1,
+        retry_max_seconds=30,
+        republish_seconds=60,
+        publish_timeout_seconds=1,
+    )
+    async with AsyncSessionLocal() as session:
+        before_xadd = await session.scalar(select(func.clock_timestamp()))
+    assert before_xadd is not None
+
+    dispatch = asyncio.create_task(relay.dispatch_once())
+    await asyncio.wait_for(xadd_completed.wait(), timeout=1)
+    async with AsyncSessionLocal() as session:
+        stored_job = await session.get(IngestionJob, job.id)
+        assert stored_job is not None
+        stored_job.status = IngestionJobStatus.RUNNING
+        await session.commit()
+
+    assert await repository.mark_completed() == 0
+    allow_relay_writeback.set()
+    result = await asyncio.wait_for(dispatch, timeout=1)
+
+    assert (result.published, result.failed, result.lost_lease) == (1, 0, 0)
+    async with AsyncSessionLocal() as session:
+        stored = await session.get(IngestionJobOutbox, job.id)
+    assert stored is not None
+    assert stored.completed_at is None
+    assert stored.attempt_count == 1
+    assert stored.first_published_at is not None
+    assert stored.first_published_at > before_xadd
+    assert stored.last_published_at == stored.first_published_at
+    assert stored.last_attempt_at == stored.first_published_at
+    assert stored.next_attempt_at - stored.last_attempt_at == timedelta(seconds=60)
+    assert stored.last_stream_id == "barrier-50-0"
+    assert await repository.mark_completed() == 1
+
+
+@pytest.mark.asyncio
+async def test_outbox_metrics_exclude_errors_from_completed_history(
+    knowledge_base_test_data: KnowledgeBaseTestData,
+) -> None:
+    job = IngestionJob(
+        id=uuid4(),
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=knowledge_base_test_data.ready_document_id,
+        job_type=IngestionJobType.INGEST,
+        status=IngestionJobStatus.RUNNING,
+        current_stage="parsing",
+    )
+    async with AsyncSessionLocal() as session:
+        session.add(job)
+        await session.flush()
+        outbox = stage_ingestion_outbox(
+            session,
+            job=job,
+            security_level=1,
+            trace_id="completed-error-metrics",
+            occurred_at=datetime(2000, 1, 1, tzinfo=UTC),
+        )
+        outbox.last_error = "IngestionQueueError: historical failure"
+        outbox.last_attempt_at = datetime(2000, 1, 2, tzinfo=UTC)
+        outbox.completed_at = datetime(2000, 1, 3, tzinfo=UTC)
+        await session.commit()
+
+    metrics = await PostgresOutboxRepository(AsyncSessionLocal).metrics()
+
+    assert metrics.backlog_count == 0
+    assert metrics.last_error is None
 
 
 @pytest.mark.asyncio

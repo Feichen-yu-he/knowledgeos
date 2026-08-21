@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
@@ -39,45 +39,57 @@ class PostgresOutboxRepository:
         self,
         *,
         owner: str,
-        now: datetime,
-        lease_expires_at: datetime,
+        lease_seconds: float,
         batch_size: int,
     ) -> list[ClaimedOutbox]:
         async with self.session_factory.begin() as session:
-            rows = list(
-                (
-                    await session.scalars(
-                        select(IngestionJobOutbox)
-                        .join(IngestionJob, IngestionJob.id == IngestionJobOutbox.job_id)
-                        .where(
-                            IngestionJobOutbox.completed_at.is_(None),
-                            IngestionJobOutbox.next_attempt_at <= now,
-                            IngestionJob.status == IngestionJobStatus.QUEUED,
-                            or_(
-                                IngestionJobOutbox.lease_owner.is_(None),
-                                IngestionJobOutbox.lease_expires_at <= now,
-                            ),
-                        )
-                        .order_by(
-                            IngestionJobOutbox.next_attempt_at,
-                            IngestionJobOutbox.created_at,
-                            IngestionJobOutbox.job_id,
-                        )
-                        .with_for_update(skip_locked=True)
-                        .limit(batch_size)
-                    )
-                ).all()
+            database_clock = _database_clock()
+            due_outbox = (
+                select(IngestionJobOutbox.job_id)
+                .join(IngestionJob, IngestionJob.id == IngestionJobOutbox.job_id)
+                .where(
+                    IngestionJobOutbox.completed_at.is_(None),
+                    IngestionJobOutbox.next_attempt_at <= database_clock.c.value,
+                    IngestionJob.status == IngestionJobStatus.QUEUED,
+                    or_(
+                        IngestionJobOutbox.lease_owner.is_(None),
+                        IngestionJobOutbox.lease_expires_at <= database_clock.c.value,
+                    ),
+                )
+                .order_by(
+                    IngestionJobOutbox.next_attempt_at,
+                    IngestionJobOutbox.created_at,
+                    IngestionJobOutbox.job_id,
+                )
+                .with_for_update(
+                    of=(IngestionJobOutbox, IngestionJob),
+                    skip_locked=True,
+                )
+                .limit(batch_size)
+                .cte("due_outbox")
             )
-            for row in rows:
-                row.lease_owner = owner
-                row.lease_expires_at = lease_expires_at
+            rows = (
+                await session.execute(
+                    update(IngestionJobOutbox)
+                    .where(IngestionJobOutbox.job_id.in_(select(due_outbox.c.job_id)))
+                    .values(
+                        lease_owner=owner,
+                        lease_expires_at=database_clock.c.value + timedelta(seconds=lease_seconds),
+                    )
+                    .returning(
+                        IngestionJobOutbox.job_id,
+                        IngestionJobOutbox.payload,
+                        IngestionJobOutbox.failure_count,
+                    )
+                )
+            ).all()
             return [
                 ClaimedOutbox(
-                    job_id=row.job_id,
-                    payload=dict(row.payload),
-                    failure_count=row.failure_count,
+                    job_id=job_id,
+                    payload=dict(payload),
+                    failure_count=failure_count,
                 )
-                for row in rows
+                for job_id, payload, failure_count in rows
             ]
 
     async def record_failed(
@@ -85,61 +97,66 @@ class PostgresOutboxRepository:
         *,
         job_id: UUID,
         owner: str,
-        attempted_at: datetime,
-        next_attempt_at: datetime,
+        retry_delay_seconds: float,
         error: str,
-    ) -> None:
+    ) -> bool:
         async with self.session_factory.begin() as session:
-            await session.execute(
+            database_clock = _database_clock()
+            result = await session.execute(
                 update(IngestionJobOutbox)
                 .where(
                     IngestionJobOutbox.job_id == job_id,
                     IngestionJobOutbox.lease_owner == owner,
+                    IngestionJobOutbox.lease_expires_at > database_clock.c.value,
                     IngestionJobOutbox.completed_at.is_(None),
                 )
                 .values(
                     attempt_count=IngestionJobOutbox.attempt_count + 1,
                     failure_count=IngestionJobOutbox.failure_count + 1,
-                    last_attempt_at=attempted_at,
+                    last_attempt_at=database_clock.c.value,
                     last_error=error,
-                    next_attempt_at=next_attempt_at,
+                    next_attempt_at=database_clock.c.value + timedelta(seconds=retry_delay_seconds),
                     lease_owner=None,
                     lease_expires_at=None,
                 )
             )
+            return result.rowcount == 1
 
     async def record_published(
         self,
         *,
         job_id: UUID,
         owner: str,
-        attempted_at: datetime,
-        next_attempt_at: datetime,
+        republish_delay_seconds: float,
         stream_id: str,
-    ) -> None:
+    ) -> bool:
         async with self.session_factory.begin() as session:
-            await session.execute(
+            database_clock = _database_clock()
+            result = await session.execute(
                 update(IngestionJobOutbox)
                 .where(
                     IngestionJobOutbox.job_id == job_id,
                     IngestionJobOutbox.lease_owner == owner,
+                    IngestionJobOutbox.lease_expires_at > database_clock.c.value,
                     IngestionJobOutbox.completed_at.is_(None),
                 )
                 .values(
                     attempt_count=IngestionJobOutbox.attempt_count + 1,
-                    last_attempt_at=attempted_at,
+                    last_attempt_at=database_clock.c.value,
                     first_published_at=func.coalesce(
-                        IngestionJobOutbox.first_published_at, attempted_at
+                        IngestionJobOutbox.first_published_at, database_clock.c.value
                     ),
-                    last_published_at=attempted_at,
+                    last_published_at=database_clock.c.value,
                     last_stream_id=stream_id,
-                    next_attempt_at=next_attempt_at,
+                    next_attempt_at=database_clock.c.value
+                    + timedelta(seconds=republish_delay_seconds),
                     lease_owner=None,
                     lease_expires_at=None,
                 )
             )
+            return result.rowcount == 1
 
-    async def mark_completed(self, *, now: datetime) -> int:
+    async def mark_completed(self) -> int:
         job_left_queue = (
             select(IngestionJob.id)
             .where(
@@ -149,11 +166,19 @@ class PostgresOutboxRepository:
             .exists()
         )
         async with self.session_factory.begin() as session:
+            database_clock = _database_clock()
             result = await session.execute(
                 update(IngestionJobOutbox)
-                .where(IngestionJobOutbox.completed_at.is_(None), job_left_queue)
+                .where(
+                    IngestionJobOutbox.completed_at.is_(None),
+                    job_left_queue,
+                    or_(
+                        IngestionJobOutbox.lease_owner.is_(None),
+                        IngestionJobOutbox.lease_expires_at <= database_clock.c.value,
+                    ),
+                )
                 .values(
-                    completed_at=now,
+                    completed_at=database_clock.c.value,
                     lease_owner=None,
                     lease_expires_at=None,
                 )
@@ -226,7 +251,10 @@ class PostgresOutboxRepository:
             ).one()
             last_error = await session.scalar(
                 select(IngestionJobOutbox.last_error)
-                .where(IngestionJobOutbox.last_error.is_not(None))
+                .where(
+                    IngestionJobOutbox.completed_at.is_(None),
+                    IngestionJobOutbox.last_error.is_not(None),
+                )
                 .order_by(
                     IngestionJobOutbox.last_attempt_at.desc().nullslast(),
                     IngestionJobOutbox.created_at.desc(),
@@ -240,3 +268,7 @@ class PostgresOutboxRepository:
                 oldest_created_at=aggregate[3],
                 last_error=last_error,
             )
+
+
+def _database_clock():
+    return select(func.clock_timestamp().label("value")).cte("database_clock")

@@ -1,6 +1,11 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from modules.document.service import DocumentNotFoundError, retry_document_ingestion
 from modules.ingestion.models import IngestionJob, IngestionJobType
 from modules.ingestion.outbox import (
     INGESTION_EVENT_VERSION,
@@ -18,6 +23,15 @@ class RecordingSession:
 
     def add(self, entity: object) -> None:
         self.added.append(entity)
+
+
+class CapturingScalarSession:
+    def __init__(self) -> None:
+        self.statements: list[object] = []
+
+    async def scalar(self, statement: object) -> None:
+        self.statements.append(statement)
+        return None
 
 
 def test_build_outbox_snapshots_the_complete_v2_event() -> None:
@@ -111,3 +125,21 @@ def test_outbox_normalizes_trace_ids_to_the_v2_contract_boundary() -> None:
 
     assert long_trace.payload["trace_id"] == "x" * 255
     assert blank_trace.payload["trace_id"] == recovery_trace_id(job.id)
+
+
+@pytest.mark.asyncio
+async def test_manual_retry_locks_the_document_before_checking_eligibility() -> None:
+    session = CapturingScalarSession()
+    tenant_id = uuid4()
+    current_user = SimpleNamespace(auth=SimpleNamespace(tenant_id=tenant_id))
+
+    with pytest.raises(DocumentNotFoundError):
+        await retry_document_ingestion(
+            session,  # type: ignore[arg-type]
+            current_user=current_user,  # type: ignore[arg-type]
+            document_id=uuid4(),
+        )
+
+    statement = session.statements[0]
+    sql = str(statement.compile(dialect=postgresql.dialect()))  # type: ignore[attr-defined]
+    assert "FOR UPDATE" in sql
