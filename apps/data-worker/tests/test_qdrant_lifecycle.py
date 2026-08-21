@@ -1,0 +1,223 @@
+from types import SimpleNamespace
+
+import pytest
+from qdrant_client.models import (
+    CreateAliasOperation,
+    DeleteAliasOperation,
+    Distance,
+    Filter,
+    VectorParams,
+)
+
+from core.config import Settings
+from core.errors import ProcessingError
+from indexing.qdrant_lifecycle import CollectionStats, QdrantLifecycle
+
+
+class FakeQdrantClient:
+    def __init__(self) -> None:
+        self.aliases: dict[str, str] = {}
+        self.collections: dict[str, VectorParams] = {}
+        self.total_counts: dict[str, int] = {}
+        self.version_counts: dict[tuple[str, str], int] = {}
+        self.events: list[str] = []
+        self.count_filters: list[Filter | None] = []
+        self.aliases_error: Exception | None = None
+
+    def get_aliases(self) -> object:
+        self.events.append("get_aliases")
+        if self.aliases_error is not None:
+            raise self.aliases_error
+        return SimpleNamespace(
+            aliases=[
+                SimpleNamespace(alias_name=alias, collection_name=collection)
+                for alias, collection in self.aliases.items()
+            ]
+        )
+
+    def get_collections(self) -> object:
+        self.events.append("get_collections")
+        return SimpleNamespace(
+            collections=[SimpleNamespace(name=name) for name in self.collections]
+        )
+
+    def get_collection(self, collection_name: str) -> object:
+        self.events.append(f"get_collection:{collection_name}")
+        params = self.collections[collection_name]
+        return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=params)))
+
+    def count(
+        self,
+        collection_name: str,
+        count_filter: Filter | None = None,
+        exact: bool = True,
+    ) -> object:
+        assert exact is True
+        self.count_filters.append(count_filter)
+        if count_filter is None:
+            count = self.total_counts.get(collection_name, 0)
+        else:
+            condition = count_filter.must[0]
+            count = self.version_counts.get(
+                (collection_name, str(condition.match.value)),
+                0,
+            )
+        return SimpleNamespace(count=count)
+
+    def create_collection(
+        self,
+        *,
+        collection_name: str,
+        vectors_config: VectorParams,
+    ) -> None:
+        self.events.append(f"create_collection:{collection_name}")
+        self.collections[collection_name] = vectors_config
+        self.total_counts[collection_name] = 0
+
+    def update_collection_aliases(self, change_aliases_operations: list[object]) -> None:
+        self.events.append("update_collection_aliases")
+        for operation in change_aliases_operations:
+            if isinstance(operation, DeleteAliasOperation):
+                self.aliases.pop(operation.delete_alias.alias_name, None)
+            elif isinstance(operation, CreateAliasOperation):
+                create = operation.create_alias
+                self.aliases[create.alias_name] = create.collection_name
+
+
+def add_expected_collection(client: FakeQdrantClient) -> None:
+    client.collections["knowledgeos-bge-m3-v1"] = VectorParams(
+        size=1024,
+        distance=Distance.COSINE,
+    )
+
+
+def add_correct_alias(client: FakeQdrantClient) -> None:
+    client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v1"
+
+
+def assert_indexing_failure(error: ProcessingError, fragment: str) -> None:
+    assert error.code == "indexing_failed"
+    assert fragment in error.safe_message
+
+
+@pytest.mark.asyncio
+async def test_catalog_lookup_failure_does_not_fall_back_to_physical_name() -> None:
+    client = FakeQdrantClient()
+    client.aliases_error = RuntimeError("offline")
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(raised.value, "Alias and collection catalog is unavailable")
+    assert client.events == ["get_aliases"]
+
+
+@pytest.mark.asyncio
+async def test_physical_collection_named_like_alias_is_a_conflict() -> None:
+    client = FakeQdrantClient()
+    add_correct_alias(client)
+    add_expected_collection(client)
+    client.collections["knowledgeos-bge-m3-current"] = VectorParams(
+        size=1024,
+        distance=Distance.COSINE,
+    )
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(raised.value, "physical collection must not use logical Alias name")
+
+
+@pytest.mark.asyncio
+async def test_validation_requires_the_alias_to_exist() -> None:
+    client = FakeQdrantClient()
+    add_expected_collection(client)
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(raised.value, "Qdrant Alias is missing")
+
+
+@pytest.mark.asyncio
+async def test_alias_target_must_equal_configured_physical_name() -> None:
+    client = FakeQdrantClient()
+    client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v0"
+    client.collections["knowledgeos-bge-m3-v0"] = VectorParams(
+        size=1024,
+        distance=Distance.COSINE,
+    )
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(raised.value, "Alias target must equal configured physical collection")
+
+
+@pytest.mark.asyncio
+async def test_alias_target_must_exist_in_physical_catalog() -> None:
+    client = FakeQdrantClient()
+    add_correct_alias(client)
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(raised.value, "Alias target is missing from physical catalog")
+
+
+@pytest.mark.asyncio
+async def test_target_requires_one_dense_cosine_1024_vector() -> None:
+    client = FakeQdrantClient()
+    add_correct_alias(client)
+    client.collections["knowledgeos-bge-m3-v1"] = VectorParams(size=768, distance=Distance.DOT)
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(raised.value, "one 1024-dimensional cosine vector")
+
+
+@pytest.mark.asyncio
+async def test_nonempty_target_requires_every_point_to_match_version() -> None:
+    client = FakeQdrantClient()
+    add_correct_alias(client)
+    add_expected_collection(client)
+    client.total_counts["knowledgeos-bge-m3-v1"] = 3
+    client.version_counts[("knowledgeos-bge-m3-v1", "bge-m3-v1")] = 2
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert_indexing_failure(
+        raised.value,
+        "payload version does not match expected embedding model version",
+    )
+
+
+@pytest.mark.asyncio
+async def test_empty_expected_target_is_valid_before_first_ingestion() -> None:
+    client = FakeQdrantClient()
+    add_correct_alias(client)
+    add_expected_collection(client)
+
+    stats = await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert stats == CollectionStats(total_points=0, version_points=0)
+
+
+@pytest.mark.asyncio
+async def test_correct_alias_schema_and_payload_version_are_valid() -> None:
+    client = FakeQdrantClient()
+    add_correct_alias(client)
+    add_expected_collection(client)
+    client.total_counts["knowledgeos-bge-m3-v1"] = 3
+    client.version_counts[("knowledgeos-bge-m3-v1", "bge-m3-v1")] = 3
+
+    stats = await QdrantLifecycle(Settings(), client).validate_runtime_alias()
+
+    assert stats == CollectionStats(total_points=3, version_points=3)
+    assert client.count_filters[0] is None
+    version_filter = client.count_filters[1]
+    assert version_filter is not None
+    assert version_filter.must[0].key == "embedding_model_version"
+    assert version_filter.must[0].match.value == "bge-m3-v1"
