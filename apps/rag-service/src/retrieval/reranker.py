@@ -1,4 +1,4 @@
-"""BGE cross-encoder reranking with explicit degradation paths."""
+"""BGE cross-encoder reranking with explicit fail-closed error paths."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class Reranker(Protocol):
 
 
 class BgeCrossEncoderReranker:
-    """bge-reranker-v2-m3 cross-encoder; the pipeline falls back to RRF order on failure."""
+    """bge-reranker-v2-m3 cross-encoder; callers fail closed when it is unavailable."""
 
     def __init__(
         self,

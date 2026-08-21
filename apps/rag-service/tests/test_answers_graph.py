@@ -64,6 +64,7 @@ def make_service(
     settings: Settings,
     *,
     vector_chunks=None,
+    vector_retriever: FakeVectorRetriever | None = None,
     keyword_candidates=None,
     keyword_retriever: FakeKeywordRetriever | None = None,
     vector_error: bool = False,
@@ -76,7 +77,7 @@ def make_service(
 ) -> AnswersService:
     return AnswersService(
         settings,
-        vector_retriever=FakeVectorRetriever(vector_chunks, error=vector_error),
+        vector_retriever=vector_retriever or FakeVectorRetriever(vector_chunks, error=vector_error),
         keyword_retriever=keyword_retriever
         or FakeKeywordRetriever(
             keyword_candidates,
@@ -169,7 +170,9 @@ async def test_happy_path_completes_with_citations_and_statistics() -> None:
 async def test_empty_scope_refuses_without_touching_any_model() -> None:
     provider = FakeChatProvider()
     service = make_service(pipeline_settings(), provider=provider)
-    summary, collector, _ = await run(service, make_answers_request(knowledge_base_ids=[]))
+    summary, collector, _ = await run(
+        service, make_answers_request(knowledge_base_ids=[], query="合同")
+    )
     name, data = terminal_event(collector)
     assert name == "refusal"
     refusal = RefusalData.model_validate(data)
@@ -178,6 +181,60 @@ async def test_empty_scope_refuses_without_touching_any_model() -> None:
     assert provider.messages == []
     assert summary.keyword_candidate_count == 0
     assert summary.vector_candidate_count == 0
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_query_with_empty_channels_refuses_before_retrieval() -> None:
+    vector = FakeVectorRetriever([])
+    keyword = FakeKeywordRetriever([])
+    reranker = FakeReranker()
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_retriever=vector,
+        keyword_retriever=keyword,
+        reranker=reranker,
+        provider=provider,
+    )
+
+    summary, collector, _ = await run(service, make_answers_request(query="合同"))
+
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+    assert summary.result_type == "needs_clarification"
+    assert [event_name for event_name, _ in collector.events] == ["refusal"]
+    assert vector.calls == 0
+    assert keyword.retrieve_calls == 0
+    assert reranker.calls == 0
+    assert provider.stream_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_query_with_failing_channels_refuses_before_retrieval() -> None:
+    vector = FakeVectorRetriever(error=True)
+    keyword = FakeKeywordRetriever(error=True)
+    reranker = FakeReranker(error=True)
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_retriever=vector,
+        keyword_retriever=keyword,
+        reranker=reranker,
+        provider=provider,
+    )
+
+    summary, collector, _ = await run(service, make_answers_request(query="合同"))
+
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+    assert summary.result_type == "needs_clarification"
+    assert [event_name for event_name, _ in collector.events] == ["refusal"]
+    assert vector.calls == 0
+    assert keyword.retrieve_calls == 0
+    assert reranker.calls == 0
+    assert provider.stream_calls == 0
 
 
 @pytest.mark.asyncio

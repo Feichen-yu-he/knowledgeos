@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
@@ -178,15 +179,19 @@ class FakeChatProvider:
     def supports_structured_output(self) -> bool:
         return False
 
-    async def stream_chat(
+    def stream_chat(
         self, *, messages: list[ChatMessage], max_output_tokens: int, temperature: float
-    ):
+    ) -> AsyncIterator[str]:
         self.stream_calls += 1
         self.messages = messages
-        if self.error is not None:
-            raise ProviderError(self.error, self.error_message)
-        for chunk in self.chunks:
-            yield chunk
+
+        async def stream() -> AsyncIterator[str]:
+            if self.error is not None:
+                raise ProviderError(self.error, self.error_message)
+            for chunk in self.chunks:
+                yield chunk
+
+        return stream()
 
     async def complete(
         self, *, messages: list[ChatMessage], max_output_tokens: int, temperature: float

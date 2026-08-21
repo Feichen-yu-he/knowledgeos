@@ -44,7 +44,7 @@ class FusedCandidate:
 
 @dataclass(frozen=True, slots=True)
 class ScoredCandidate:
-    """A fused candidate after reranking (or RRF fallback when the reranker degrades)."""
+    """A fused candidate with its cross-encoder relevance score and prior RRF score."""
 
     candidate: Candidate
     score: float

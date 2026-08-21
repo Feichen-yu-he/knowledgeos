@@ -1,7 +1,8 @@
 """LangGraph one-way state graph for the internal answer stream.
 
-authorize_scope → retrieve_parallel → fuse → rerank → (refuse |
-build_context → evidence_decision → (generate → validate_citations | refuse)) → END
+authorize_scope → query_understand → (refuse | retrieve_parallel → fuse →
+rerank → (refuse | build_context → evidence_decision →
+(generate → validate_citations | refuse))) → END
 
 This is a plain control-flow graph: no tools, no loops, no agent. Retrieval
 stays with the self-owned Qdrant/PostgreSQL clients; LangGraph only orchestrates.
@@ -133,7 +134,7 @@ def build_answers_graph(
     async def query_understand(state: AnswersState) -> dict[str, Any]:
         request = state["request"]
         understanding: QueryUnderstanding = await query_understanding.understand(request)
-        return {
+        result: dict[str, Any] = {
             "decision": "continue",
             "rewritten_query": understanding.rewritten_query,
             "query_risk": understanding.risk,
@@ -141,6 +142,13 @@ def build_answers_graph(
             "needs_clarification": understanding.needs_clarification,
             "expanded_terms": understanding.expanded_terms,
         }
+        if understanding.needs_clarification:
+            result.update(
+                decision="refuse",
+                refusal_type="needs_clarification",
+                refusal_message=_NEEDS_CLARIFICATION_MESSAGE,
+            )
+        return result
 
     async def retrieve_parallel(state: AnswersState, config: RunnableConfig) -> dict[str, Any]:
         request = state["request"]
@@ -538,7 +546,11 @@ def build_answers_graph(
     graph.add_conditional_edges(
         "authorize_scope", _route_on_decision, {"continue": "query_understand", "refuse": "refuse"}
     )
-    graph.add_edge("query_understand", "retrieve_parallel")
+    graph.add_conditional_edges(
+        "query_understand",
+        _route_on_decision,
+        {"continue": "retrieve_parallel", "refuse": "refuse"},
+    )
     graph.add_conditional_edges(
         "retrieve_parallel", _route_on_decision, {"continue": "enrich", "refuse": "refuse"}
     )

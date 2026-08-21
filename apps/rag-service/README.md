@@ -41,8 +41,9 @@ the API re-verifies every final citation against PostgreSQL.
 A one-way LangGraph state graph:
 
 ```text
-authorize_scope → retrieve_parallel → fuse → rerank → build_context
-  → evidence_decision → (generate → validate_citations | refuse) → END
+authorize_scope → query_understand → (refuse | retrieve_parallel → fuse
+  → rerank → (refuse | build_context → evidence_decision
+  → (generate → validate_citations | refuse))) → END
 ```
 
 - **Keyword channel**: read-only PostgreSQL FTS (`RAG_DATABASE_URL`) over
@@ -53,7 +54,8 @@ authorize_scope → retrieve_parallel → fuse → rerank → build_context
 - **Fusion**: Reciprocal Rank Fusion (`RRF_K=60`), chunk-id dedup, same-document
   adjacent-chunk density reduction, capped at `HYBRID_CANDIDATE_LIMIT`.
 - **Reranker**: `BAAI/bge-reranker-v2-m3` cross-encoder (Top `RERANKER_TOP_K=8`);
-  on failure the pipeline falls back to RRF order and marks `reranker_degraded`.
+  when unavailable or disabled, the pipeline fails closed without answer generation
+  (`needs_clarification` for an already-ambiguous query, otherwise `failed`).
 - **Context**: token budget (`CONTEXT_MAX_TOKENS=6000`), at most
   `CONTEXT_MAX_EVIDENCE=5` evidence blocks, per-document diversity cap, version /
   position completeness tie-break. Each evidence gets a run-local `E1..En` id.
