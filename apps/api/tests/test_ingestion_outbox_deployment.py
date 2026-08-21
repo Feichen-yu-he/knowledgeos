@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 
@@ -9,20 +11,69 @@ import sqlalchemy as sa
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 
+from modules.ingestion.models import IngestionJob
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-MIGRATION_PATH = (
+OUTBOX_MIGRATION_PATH = (
     REPOSITORY_ROOT / "apps/api/src/migrations/versions/20260821_0010_ingestion_job_outbox.py"
+)
+ACTIVE_JOB_MIGRATION_PATH = (
+    REPOSITORY_ROOT
+    / "apps/api/src/migrations/versions/20260821_0011_ingestion_job_active_unique.py"
 )
 COMPOSE_PATH = REPOSITORY_ROOT / "infra/compose/docker-compose.yml"
 
 
-def _load_migration() -> ModuleType:
-    assert MIGRATION_PATH.is_file(), "ingestion outbox migration is missing"
-    spec = importlib.util.spec_from_file_location("ingestion_outbox_migration", MIGRATION_PATH)
+def _load_migration(
+    path: Path = OUTBOX_MIGRATION_PATH,
+    module_name: str = "ingestion_outbox_migration",
+) -> ModuleType:
+    assert path.is_file(), f"migration is missing: {path.name}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _normalize_sql(statement: object) -> str:
+    normalized = " ".join(str(statement).split()).lower()
+    return normalized.replace("( ", "(").replace(" )", ")")
+
+
+class _RecordingMigrationContext:
+    def __init__(self) -> None:
+        self.in_autocommit_block = False
+        self.autocommit_entries = 0
+
+    @contextmanager
+    def autocommit_block(self) -> Iterator[None]:
+        assert not self.in_autocommit_block
+        self.in_autocommit_block = True
+        self.autocommit_entries += 1
+        try:
+            yield
+        finally:
+            self.in_autocommit_block = False
+
+
+def _run_active_job_migration(
+    monkeypatch,
+    operation: str,
+) -> tuple[ModuleType, _RecordingMigrationContext, list[tuple[str, bool]]]:
+    migration = _load_migration(ACTIVE_JOB_MIGRATION_PATH, "active_job_unique_migration")
+    context = _RecordingMigrationContext()
+    statements: list[tuple[str, bool]] = []
+    monkeypatch.setattr(migration.op, "get_context", lambda: context)
+    monkeypatch.setattr(
+        migration.op,
+        "execute",
+        lambda statement: statements.append(
+            (_normalize_sql(statement), context.in_autocommit_block)
+        ),
+    )
+    getattr(migration, operation)()
+    return migration, context, statements
 
 
 def test_ingestion_outbox_migration_matches_the_frozen_orm_and_backfill_contract(
@@ -164,6 +215,87 @@ def test_ingestion_outbox_migration_matches_the_frozen_orm_and_backfill_contract
     assert backfill.count("j.created_at") >= 3
 
 
+def test_active_job_unique_migration_extends_the_outbox_revision_chain() -> None:
+    outbox_migration = _load_migration()
+    active_job_migration = _load_migration(
+        ACTIVE_JOB_MIGRATION_PATH,
+        "active_job_unique_revision_migration",
+    )
+
+    assert outbox_migration.revision == "20260821_0010"
+    assert active_job_migration.revision == "20260821_0011"
+    assert active_job_migration.down_revision == outbox_migration.revision
+
+
+def test_active_job_unique_migration_fails_closed_then_creates_index_concurrently(
+    monkeypatch,
+) -> None:
+    _, context, statements = _run_active_job_migration(monkeypatch, "upgrade")
+
+    assert context.autocommit_entries == 1
+    assert len(statements) == 2
+    duplicate_check, create_index = statements
+
+    assert duplicate_check[1] is False
+    for required in (
+        "if exists",
+        "from ingestion_jobs",
+        "status in ('queued'::ingestion_job_status, 'running'::ingestion_job_status)",
+        "group by tenant_id, document_id",
+        "having count(*) > 1",
+        "raise exception",
+        "resolve queued/running duplicates",
+        "does not modify or delete jobs",
+    ):
+        assert required in duplicate_check[0]
+    for forbidden_mutation in (
+        "delete from ingestion_jobs",
+        "update ingestion_jobs",
+        "insert into ingestion_jobs",
+    ):
+        assert forbidden_mutation not in duplicate_check[0]
+
+    assert create_index[1] is True
+    assert create_index[0] == (
+        "create unique index concurrently uq_ingestion_jobs_active_document "
+        "on ingestion_jobs (tenant_id, document_id) "
+        "where status in ('queued'::ingestion_job_status, "
+        "'running'::ingestion_job_status);"
+    )
+
+
+def test_ingestion_job_orm_index_matches_the_migration_definition(monkeypatch) -> None:
+    indexes = {index.name: index for index in IngestionJob.__table__.indexes}
+    index = indexes["uq_ingestion_jobs_active_document"]
+    orm_columns = tuple(column.name for column in index.columns)
+    orm_predicate = _normalize_sql(index.dialect_options["postgresql"]["where"])
+
+    assert index.unique is True
+    assert orm_columns == ("tenant_id", "document_id")
+    assert orm_predicate == (
+        "status in ('queued'::ingestion_job_status, 'running'::ingestion_job_status)"
+    )
+
+    _, _, statements = _run_active_job_migration(monkeypatch, "upgrade")
+    create_index = statements[-1][0]
+    assert f"create unique index concurrently {index.name}" in create_index
+    assert f"on ingestion_jobs ({', '.join(orm_columns)}) where {orm_predicate}" in create_index
+
+
+def test_active_job_unique_migration_downgrade_is_concurrent_and_symmetric(
+    monkeypatch,
+) -> None:
+    _, context, statements = _run_active_job_migration(monkeypatch, "downgrade")
+
+    assert context.autocommit_entries == 1
+    assert statements == [
+        (
+            "drop index concurrently if exists uq_ingestion_jobs_active_document;",
+            True,
+        )
+    ]
+
+
 def test_compose_runs_the_relay_as_an_independent_api_image_process() -> None:
     compose = COMPOSE_PATH.read_text(encoding="utf-8")
     match = re.search(
@@ -187,8 +319,12 @@ def test_compose_runs_the_relay_as_an_independent_api_image_process() -> None:
         "INGESTION_OUTBOX_RETRY_BASE_SECONDS",
         "INGESTION_OUTBOX_RETRY_MAX_SECONDS",
         "INGESTION_OUTBOX_REPUBLISH_SECONDS",
+        "INGESTION_OUTBOX_WRITEBACK_MARGIN_SECONDS",
     ):
         assert f"{setting}:" in relay
+    assert (
+        "INGESTION_OUTBOX_WRITEBACK_MARGIN_SECONDS: ${INGESTION_OUTBOX_WRITEBACK_MARGIN_SECONDS:-5}"
+    ) in relay
     for dependency, condition in (
         ("postgres", "service_healthy"),
         ("redis", "service_healthy"),

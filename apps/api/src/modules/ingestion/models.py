@@ -56,6 +56,15 @@ class IngestionJob(Base):
         ),
         Index("ix_ingestion_jobs_tenant_document", "tenant_id", "document_id"),
         Index("ix_ingestion_jobs_tenant_status", "tenant_id", "status"),
+        Index(
+            "uq_ingestion_jobs_active_document",
+            "tenant_id",
+            "document_id",
+            unique=True,
+            postgresql_where=text(
+                "status IN ('queued'::ingestion_job_status, 'running'::ingestion_job_status)"
+            ),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
