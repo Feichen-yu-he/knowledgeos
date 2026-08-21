@@ -7,10 +7,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 
+import pytest
 import sqlalchemy as sa
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 
+from core.config import Settings
 from modules.ingestion.models import IngestionJob
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -57,50 +59,6 @@ class _RecordingMigrationContext:
             yield
         finally:
             self.in_autocommit_block = False
-
-
-class _ScalarResult:
-    def __init__(self, value: bool) -> None:
-        self.value = value
-
-    def scalar_one(self) -> bool:
-        return self.value
-
-
-def _run_active_job_migration(
-    monkeypatch,
-    operation: str,
-    *,
-    invalid_index_exists: bool = False,
-    offline_mode: bool = False,
-) -> tuple[ModuleType, _RecordingMigrationContext, list[tuple[str, bool]]]:
-    migration = _load_migration(ACTIVE_JOB_MIGRATION_PATH, "active_job_unique_migration")
-    context = _RecordingMigrationContext(as_sql=offline_mode)
-    statements: list[tuple[str, bool]] = []
-    monkeypatch.setattr(migration.op, "get_context", lambda: context)
-    monkeypatch.setattr(
-        migration.op,
-        "execute",
-        lambda statement: statements.append(
-            (_normalize_sql(statement), context.in_autocommit_block)
-        ),
-    )
-    monkeypatch.setattr(
-        migration.op,
-        "get_bind",
-        lambda: type(
-            "RecordingBind",
-            (),
-            {
-                "execute": lambda _, statement: (
-                    context.catalog_queries.append(_normalize_sql(statement)),
-                    _ScalarResult(invalid_index_exists),
-                )[1]
-            },
-        )(),
-    )
-    getattr(migration, operation)()
-    return migration, context, statements
 
 
 def test_ingestion_outbox_migration_matches_the_frozen_orm_and_backfill_contract(
@@ -254,44 +212,7 @@ def test_active_job_unique_migration_extends_the_outbox_revision_chain() -> None
     assert active_job_migration.down_revision == outbox_migration.revision
 
 
-def test_active_job_unique_migration_fails_closed_then_creates_index_concurrently(
-    monkeypatch,
-) -> None:
-    _, context, statements = _run_active_job_migration(monkeypatch, "upgrade")
-
-    assert context.autocommit_entries == 1
-    assert len(statements) == 2
-    duplicate_check, create_index = statements
-
-    assert duplicate_check[1] is False
-    for required in (
-        "if exists",
-        "from ingestion_jobs",
-        "status in ('queued'::ingestion_job_status, 'running'::ingestion_job_status)",
-        "group by tenant_id, document_id",
-        "having count(*) > 1",
-        "raise exception",
-        "resolve queued/running duplicates",
-        "does not modify or delete jobs",
-    ):
-        assert required in duplicate_check[0]
-    for forbidden_mutation in (
-        "delete from ingestion_jobs",
-        "update ingestion_jobs",
-        "insert into ingestion_jobs",
-    ):
-        assert forbidden_mutation not in duplicate_check[0]
-
-    assert create_index[1] is True
-    assert create_index[0] == (
-        "create unique index concurrently uq_ingestion_jobs_active_document "
-        "on ingestion_jobs (tenant_id, document_id) "
-        "where status in ('queued'::ingestion_job_status, "
-        "'running'::ingestion_job_status);"
-    )
-
-
-def test_ingestion_job_orm_index_matches_the_migration_definition(monkeypatch) -> None:
+def test_ingestion_job_orm_index_matches_the_migration_definition() -> None:
     indexes = {index.name: index for index in IngestionJob.__table__.indexes}
     index = indexes["uq_ingestion_jobs_active_document"]
     orm_columns = tuple(column.name for column in index.columns)
@@ -303,77 +224,68 @@ def test_ingestion_job_orm_index_matches_the_migration_definition(monkeypatch) -
         "status in ('queued'::ingestion_job_status, 'running'::ingestion_job_status)"
     )
 
-    _, _, statements = _run_active_job_migration(monkeypatch, "upgrade")
-    create_index = statements[-1][0]
-    assert f"create unique index concurrently {index.name}" in create_index
-    assert f"on ingestion_jobs ({', '.join(orm_columns)}) where {orm_predicate}" in create_index
-
-
-def test_active_job_unique_migration_recovers_an_invalid_concurrent_build(
-    monkeypatch,
-) -> None:
-    _, context, statements = _run_active_job_migration(
-        monkeypatch,
-        "upgrade",
-        invalid_index_exists=True,
+    migration = _load_migration(
+        ACTIVE_JOB_MIGRATION_PATH,
+        "active_job_unique_orm_contract_migration",
     )
-
-    assert context.autocommit_entries == 2
-    assert len(context.catalog_queries) == 1
-    catalog_query = context.catalog_queries[0]
-    for required in (
-        "from pg_catalog.pg_class as index_relation",
-        "join pg_catalog.pg_index as index_metadata",
-        "index_relation.relname = 'uq_ingestion_jobs_active_document'",
-        "indexed_table.relname = 'ingestion_jobs'",
-        "not index_metadata.indisvalid",
-    ):
-        assert required in catalog_query
-    assert statements[-2:] == [
-        (
-            "drop index concurrently if exists uq_ingestion_jobs_active_document;",
-            True,
-        ),
-        (
-            "create unique index concurrently uq_ingestion_jobs_active_document "
-            "on ingestion_jobs (tenant_id, document_id) "
-            "where status in ('queued'::ingestion_job_status, "
-            "'running'::ingestion_job_status);",
-            True,
-        ),
-    ]
-
-
-def test_active_job_unique_migration_offline_mode_skips_catalog_queries(
-    monkeypatch,
-) -> None:
-    _, context, statements = _run_active_job_migration(
-        monkeypatch,
-        "upgrade",
-        invalid_index_exists=True,
-        offline_mode=True,
+    bind = type(
+        "PostgreSQLBind",
+        (),
+        {"dialect": sa.dialects.postgresql.dialect()},
+    )()
+    target = migration._TargetTable(
+        table_oid=1,
+        schema_oid=2,
+        schema_name="public",
+        table_name="ingestion_jobs",
+        status_type_schema="public",
+        status_type_name="ingestion_job_status",
     )
+    create_index = _normalize_sql(migration._create_index_sql(bind, target))
+    assert f'create unique index concurrently "{index.name}"' in create_index
+    assert 'on "public"."ingestion_jobs" ("tenant_id", "document_id")' in create_index
+    assert (
+        'where "status" in (\'queued\'::"public"."ingestion_job_status", '
+        '\'running\'::"public"."ingestion_job_status")'
+    ) in create_index
 
-    assert context.catalog_queries == []
-    assert context.autocommit_entries == 1
-    assert len(statements) == 2
-    assert statements[-1][0].startswith(
-        "create unique index concurrently uq_ingestion_jobs_active_document"
-    )
 
-
-def test_active_job_unique_migration_downgrade_is_concurrent_and_symmetric(
+@pytest.mark.parametrize("operation", ["upgrade", "downgrade"])
+def test_active_job_unique_migration_offline_mode_fails_before_emitting_sql(
     monkeypatch,
+    operation: str,
 ) -> None:
-    _, context, statements = _run_active_job_migration(monkeypatch, "downgrade")
+    migration = _load_migration(
+        ACTIVE_JOB_MIGRATION_PATH,
+        f"active_job_unique_offline_{operation}_migration",
+    )
+    context = _RecordingMigrationContext(as_sql=True)
+    statements: list[str] = []
+    bind_requests = 0
 
-    assert context.autocommit_entries == 1
-    assert statements == [
-        (
-            "drop index concurrently if exists uq_ingestion_jobs_active_document;",
-            True,
-        )
-    ]
+    def reject_bind_request() -> None:
+        nonlocal bind_requests
+        bind_requests += 1
+        raise AssertionError("offline migration must not request a live bind")
+
+    monkeypatch.setattr(migration.op, "get_context", lambda: context)
+    monkeypatch.setattr(
+        migration.op,
+        "execute",
+        lambda statement: statements.append(_normalize_sql(statement)),
+    )
+    monkeypatch.setattr(migration.op, "get_bind", reject_bind_request)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        getattr(migration, operation)()
+
+    message = str(exc_info.value).lower()
+    assert "20260821_0011 depends on the live postgresql catalog" in message
+    assert "online alembic upgrade or downgrade" in message
+    assert "do not manually execute incomplete offline output" in message
+    assert statements == []
+    assert bind_requests == 0
+    assert context.autocommit_entries == 0
 
 
 def test_compose_runs_the_relay_as_an_independent_api_image_process() -> None:
@@ -405,6 +317,30 @@ def test_compose_runs_the_relay_as_an_independent_api_image_process() -> None:
     assert (
         "INGESTION_OUTBOX_WRITEBACK_MARGIN_SECONDS: ${INGESTION_OUTBOX_WRITEBACK_MARGIN_SECONDS:-5}"
     ) in relay
+    compose_defaults = {}
+    for setting in (
+        "INGESTION_OUTBOX_LEASE_SECONDS",
+        "INGESTION_OUTBOX_PUBLISH_TIMEOUT_SECONDS",
+        "INGESTION_OUTBOX_WRITEBACK_MARGIN_SECONDS",
+    ):
+        default_match = re.search(
+            rf"(?m)^      {setting}: \$\{{{setting}:-(?P<default>[^}}]+)}}$",
+            relay,
+        )
+        assert default_match is not None
+        compose_defaults[setting] = float(default_match.group("default"))
+    relay_settings = Settings(
+        ingestion_outbox_lease_seconds=compose_defaults["INGESTION_OUTBOX_LEASE_SECONDS"],
+        ingestion_outbox_publish_timeout_seconds=compose_defaults[
+            "INGESTION_OUTBOX_PUBLISH_TIMEOUT_SECONDS"
+        ],
+        ingestion_outbox_writeback_margin_seconds=compose_defaults[
+            "INGESTION_OUTBOX_WRITEBACK_MARGIN_SECONDS"
+        ],
+    )
+    assert relay_settings.ingestion_outbox_lease_seconds == 30
+    assert relay_settings.ingestion_outbox_publish_timeout_seconds == 5
+    assert relay_settings.ingestion_outbox_writeback_margin_seconds == 5
     for dependency, condition in (
         ("postgres", "service_healthy"),
         ("redis", "service_healthy"),
