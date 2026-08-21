@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import socket
 from functools import lru_cache
+from typing import Self
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -42,7 +43,8 @@ class Settings(BaseSettings):
     object_storage_tls_verify: bool = False
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: SecretStr | None = None
-    qdrant_collection_name: str = "knowledgeos-bge-m3-v1"
+    qdrant_collection_name: str = "knowledgeos-bge-m3-current"
+    qdrant_expected_physical_collection_name: str = "knowledgeos-bge-m3-v1"
     embedding_model_name: str = "BAAI/bge-m3"
     embedding_model_version: str = "bge-m3-v1"
     embedding_cache_dir: str = "/var/lib/knowledgeos/models"
@@ -55,6 +57,17 @@ class Settings(BaseSettings):
     reranker_model_name: str = "BAAI/bge-reranker-v2-m3"
     reranker_device: str = "cpu"
     reranker_max_length: int = Field(default=512, ge=64, le=4096)
+
+    @model_validator(mode="after")
+    def validate_qdrant_lifecycle_names(self) -> Self:
+        expected = f"knowledgeos-{self.embedding_model_version}"
+        if self.qdrant_collection_name != "knowledgeos-bge-m3-current":
+            raise ValueError("Qdrant logical Alias must be knowledgeos-bge-m3-current")
+        if self.qdrant_expected_physical_collection_name != expected:
+            raise ValueError("Qdrant expected physical collection must match embedding version")
+        if self.qdrant_collection_name == self.qdrant_expected_physical_collection_name:
+            raise ValueError("Qdrant logical Alias and physical collection must differ")
+        return self
 
     @property
     def consumer_name(self) -> str:
