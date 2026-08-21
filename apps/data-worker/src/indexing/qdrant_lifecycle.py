@@ -6,7 +6,15 @@ import asyncio
 from dataclasses import dataclass
 
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, FieldCondition, Filter, MatchValue, VectorParams
+from qdrant_client.models import (
+    CreateAlias,
+    CreateAliasOperation,
+    Distance,
+    FieldCondition,
+    Filter,
+    MatchValue,
+    VectorParams,
+)
 
 from core.config import Settings
 from core.errors import ProcessingError
@@ -132,3 +140,70 @@ class QdrantLifecycle:
             expected_physical_name,
             expected_version=self.settings.embedding_model_version,
         )
+
+    async def initialize_alias(self) -> None:
+        """Create the initial physical collection and Alias, but never repair conflicts."""
+        catalog = await self.read_catalog()
+        alias_name = self.settings.qdrant_collection_name
+        expected_physical_name = self.settings.qdrant_expected_physical_collection_name
+
+        if alias_name in catalog.physical_names:
+            raise ProcessingError(
+                "indexing_failed",
+                f"Qdrant physical collection must not use logical Alias name {alias_name}",
+            )
+        if catalog.alias_target is not None:
+            if catalog.alias_target != expected_physical_name:
+                raise ProcessingError(
+                    "indexing_failed",
+                    "Qdrant Alias target must equal configured physical collection",
+                )
+            if catalog.alias_target not in catalog.physical_names:
+                raise ProcessingError(
+                    "indexing_failed", "Qdrant Alias target is missing from physical catalog"
+                )
+            await self.validate_physical(
+                expected_physical_name,
+                expected_version=self.settings.embedding_model_version,
+            )
+            return
+
+        if expected_physical_name not in catalog.physical_names:
+            try:
+                await asyncio.to_thread(
+                    self.client.create_collection,
+                    collection_name=expected_physical_name,
+                    vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+                )
+            except Exception as error:
+                raise ProcessingError(
+                    "indexing_failed", "Qdrant initial collection and Alias could not be created"
+                ) from error
+
+        await self.validate_physical(
+            expected_physical_name,
+            expected_version=self.settings.embedding_model_version,
+        )
+        try:
+            await asyncio.to_thread(
+                self.client.update_collection_aliases,
+                change_aliases_operations=[
+                    CreateAliasOperation(
+                        create_alias=CreateAlias(
+                            collection_name=expected_physical_name,
+                            alias_name=alias_name,
+                        )
+                    )
+                ],
+            )
+        except Exception as error:
+            raise ProcessingError(
+                "indexing_failed", "Qdrant initial collection and Alias could not be created"
+            ) from error
+
+        readback = await self.read_catalog()
+        if readback.alias_target != expected_physical_name:
+            raise ProcessingError(
+                "indexing_failed",
+                "Qdrant Alias readback does not match configured physical collection",
+            )

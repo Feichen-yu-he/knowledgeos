@@ -77,12 +77,12 @@ async def run_worker(
     consumer_factory: Callable[[Settings], StreamConsumer] = StreamConsumer,
     storage_factory: Callable[[Settings], ObjectStorage] = ObjectStorage,
 ) -> None:
-    """Warm models first; only a successful preflight may create or consume a Redis group."""
+    """Warm models first; only a validated Alias may consume a Redis group."""
     embedder = embedder_factory(settings)
     await asyncio.to_thread(embedder.warmup)
     warm_tokenization()
     index = index_factory(settings)
-    await index.ensure_collection()
+    await index.validate_collection()
     repository, engine = repository_factory(settings.database_url)
     consumer = consumer_factory(settings)
     service = IngestionService(

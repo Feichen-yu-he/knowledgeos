@@ -25,12 +25,15 @@ class Index:
     def __init__(self, _: Settings, events: list[str]) -> None:
         self.events = events
 
-    async def ensure_collection(self) -> None:
-        self.events.append("collection")
+    async def initialize_collection(self) -> None:
+        self.events.append("initialize_collection")
+
+    async def validate_collection(self) -> None:
+        self.events.append("validate_collection")
 
 
 @pytest.mark.asyncio
-async def test_platform_initialization_warms_models_then_validates_collection(
+async def test_platform_initialization_warms_models_then_initializes_collection(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     events: list[str] = []
@@ -40,7 +43,7 @@ async def test_platform_initialization_warms_models_then_validates_collection(
         reranker_factory=lambda settings: Reranker(settings, events),
         index_factory=lambda settings: Index(settings, events),
     )
-    assert events == ["warmup", "reranker", "collection"]
+    assert events == ["warmup", "reranker", "initialize_collection"]
     assert "KNOWLEDGEOS_PLATFORM_INIT_OK" in capsys.readouterr().out
 
 

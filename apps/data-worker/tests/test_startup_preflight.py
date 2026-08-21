@@ -28,11 +28,14 @@ class ReadyEmbedder:
 
 
 class Index:
-    def __init__(self, _: Settings) -> None:
-        self.ready = False
+    def __init__(self, _: Settings, events: list[str] | None = None) -> None:
+        self.events = events if events is not None else []
 
-    async def ensure_collection(self) -> None:
-        self.ready = True
+    async def initialize_collection(self) -> None:
+        self.events.append("initialize_collection")
+
+    async def validate_collection(self) -> None:
+        self.events.append("validate_collection")
 
 
 class Engine:
@@ -99,3 +102,49 @@ async def test_successful_warmup_precedes_consumer_group_setup() -> None:
     consumer.ensure_group.assert_awaited_once()
     consumer.close.assert_awaited_once()
     engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_validation_precedes_repository_and_consumer_group_setup() -> None:
+    events: list[str] = []
+    engine = Engine()
+    consumer = Consumer(Settings())
+
+    def repository_factory(_: str) -> tuple[object, Engine]:
+        assert events == ["validate_collection"]
+        return object(), engine
+
+    def consumer_factory(_: Settings) -> Consumer:
+        assert events == ["validate_collection"]
+        return consumer
+
+    with pytest.raises(StopWorker):
+        await run_worker(
+            Settings(),
+            embedder_factory=ReadyEmbedder,
+            index_factory=lambda settings: Index(settings, events),
+            repository_factory=repository_factory,
+            consumer_factory=consumer_factory,
+            storage_factory=lambda _: object(),
+        )
+
+    assert events == ["validate_collection"]
+
+
+@pytest.mark.asyncio
+async def test_validation_failure_prevents_consumer_group_creation() -> None:
+    consumer = Consumer(Settings())
+
+    class FailingIndex(Index):
+        async def validate_collection(self) -> None:
+            raise ProcessingError("indexing_failed", "Qdrant Alias is missing")
+
+    with pytest.raises(ProcessingError, match="Qdrant Alias is missing"):
+        await run_worker(
+            Settings(),
+            embedder_factory=ReadyEmbedder,
+            index_factory=FailingIndex,
+            consumer_factory=lambda _: consumer,
+        )
+
+    consumer.ensure_group.assert_not_awaited()

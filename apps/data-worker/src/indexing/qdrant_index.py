@@ -10,17 +10,15 @@ from uuid import UUID
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
-    Distance,
     FieldCondition,
     Filter,
     MatchValue,
     PointStruct,
-    VectorParams,
 )
 
 from core.config import Settings
 from core.errors import ProcessingError
-from embedding.bge_m3 import VECTOR_SIZE
+from indexing.qdrant_lifecycle import QdrantLifecycle
 from parsers.document_parser import PARSER_VERSION
 from processing.chunking import CHUNKER_VERSION
 from repositories.database import ChunkRecord, DocumentRecord
@@ -34,58 +32,13 @@ class QdrantIndex:
         self.collection = settings.qdrant_collection_name
         api_key = settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None
         self.client = client or QdrantClient(url=settings.qdrant_url, api_key=api_key)
+        self.lifecycle = QdrantLifecycle(settings, self.client)
 
-    async def ensure_collection(self) -> None:
-        try:
-            physical = await asyncio.to_thread(self._resolve_physical_name)
-            exists = await asyncio.to_thread(self.client.collection_exists, physical)
-            if not exists:
-                if physical != self.collection:
-                    # An alias points at a missing physical collection; never create a
-                    # physical collection under the alias name by accident.
-                    raise ProcessingError(
-                        "indexing_failed",
-                        f"alias {self.collection} points to missing collection {physical}",
-                    )
-                await asyncio.to_thread(
-                    self.client.create_collection,
-                    collection_name=physical,
-                    vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
-                )
-                return
-            info = await asyncio.to_thread(self.client.get_collection, physical)
-            params = info.config.params.vectors
-            if not isinstance(params, VectorParams):
-                raise ProcessingError(
-                    "indexing_failed", "Qdrant collection must use one dense vector"
-                )
-            if params.size != VECTOR_SIZE or params.distance != Distance.COSINE:
-                raise ProcessingError(
-                    "indexing_failed",
-                    "Qdrant collection vector configuration must be 1024-dimensional cosine",
-                )
-        except ProcessingError:
-            raise
-        except Exception as error:
-            raise ProcessingError(
-                "indexing_failed", "Qdrant collection could not be initialized"
-            ) from error
+    async def initialize_collection(self) -> None:
+        await self.lifecycle.initialize_alias()
 
-    def _resolve_physical_name(self) -> str:
-        """Return the physical collection name behind ``self.collection``.
-
-        If ``self.collection`` is an alias, follow it to its physical collection;
-        otherwise treat it as a physical name.  This prevents ``ensure_collection``
-        from creating a physical collection named after an alias.
-        """
-        try:
-            response = self.client.get_aliases()
-        except Exception:
-            return self.collection
-        for alias in response.aliases:
-            if alias.alias_name == self.collection:
-                return alias.collection_name
-        return self.collection
+    async def validate_collection(self) -> None:
+        await self.lifecycle.validate_runtime_alias()
 
     async def replace_document(
         self,

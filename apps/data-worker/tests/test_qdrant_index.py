@@ -1,39 +1,19 @@
 from dataclasses import dataclass
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from qdrant_client.models import Distance, VectorParams
 
 from core.config import Settings
-from core.errors import ProcessingError
 from indexing.qdrant_index import QdrantIndex, build_payload
 from repositories.database import SourceType
 
 
 class Client:
-    def __init__(self, exists: bool, params: object | None = None) -> None:
-        self.exists = exists
-        self.params = params
-        self.created: list[dict[str, object]] = []
-        self.aliases: list[object] = []
-
-    def collection_exists(self, _: str) -> bool:
-        return self.exists
-
-    def create_collection(self, **kwargs: object) -> None:
-        self.created.append(kwargs)
-
-    def get_collection(self, _: str) -> object:
-        return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=self.params)))
-
-    def get_aliases(self) -> object:
-        return SimpleNamespace(aliases=self.aliases)
+    pass
 
 
 class DeleteClient(Client):
     def __init__(self) -> None:
-        super().__init__(True)
         self.deleted: list[dict[str, object]] = []
 
     def delete(self, **kwargs: object) -> None:
@@ -41,58 +21,23 @@ class DeleteClient(Client):
 
 
 @pytest.mark.asyncio
-async def test_missing_collection_is_created_as_dense_cosine_1024() -> None:
-    client = Client(False)
-    await QdrantIndex(Settings(), client=client).ensure_collection()
-    params = client.created[0]["vectors_config"]
-    assert isinstance(params, VectorParams)
-    assert params.size == 1024 and params.distance == Distance.COSINE
+async def test_initialization_and_validation_delegate_to_distinct_lifecycle_modes() -> None:
+    index = QdrantIndex(Settings(), client=Client())
+    events: list[str] = []
 
+    async def initialize_alias() -> None:
+        events.append("initialize_alias")
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "params",
-    [
-        VectorParams(size=384, distance=Distance.COSINE),
-        VectorParams(size=1024, distance=Distance.DOT),
-    ],
-)
-async def test_incompatible_collection_refuses_startup(params: VectorParams) -> None:
-    with pytest.raises(ProcessingError, match="1024-dimensional cosine"):
-        await QdrantIndex(Settings(), client=Client(True, params)).ensure_collection()
+    async def validate_runtime_alias() -> None:
+        events.append("validate_runtime_alias")
 
+    index.lifecycle.initialize_alias = initialize_alias
+    index.lifecycle.validate_runtime_alias = validate_runtime_alias
 
-@pytest.mark.asyncio
-async def test_alias_resolves_to_physical_collection() -> None:
-    client = Client(True, VectorParams(size=1024, distance=Distance.COSINE))
-    client.aliases = [
-        SimpleNamespace(
-            alias_name="knowledgeos-bge-m3-current",
-            collection_name="knowledgeos-bge-m3-v1",
-        )
-    ]
-    index = QdrantIndex(
-        Settings(qdrant_collection_name="knowledgeos-bge-m3-current"), client=client
-    )
-    await (
-        index.ensure_collection()
-    )  # resolves canonical Alias to physical collection and validates it
+    await index.initialize_collection()
+    await index.validate_collection()
 
-
-@pytest.mark.asyncio
-async def test_alias_to_missing_collection_is_rejected() -> None:
-    client = Client(False)
-    client.aliases = [
-        SimpleNamespace(
-            alias_name="knowledgeos-bge-m3-current",
-            collection_name="knowledgeos-bge-m3-v1",
-        )
-    ]
-    index = QdrantIndex(
-        Settings(qdrant_collection_name="knowledgeos-bge-m3-current"), client=client
-    )
-    with pytest.raises(ProcessingError, match="points to missing"):
-        await index.ensure_collection()
+    assert events == ["initialize_alias", "validate_runtime_alias"]
 
 
 @pytest.mark.asyncio

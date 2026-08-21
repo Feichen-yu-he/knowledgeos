@@ -59,12 +59,12 @@ async def import_git_repo(
     index_factory: Callable[[Settings], QdrantIndex] = QdrantIndex,
 ) -> dict[str, int]:
     """Import a Git repo's text files and return ``{imported, skipped}``."""
+    embedder = embedder_factory(settings)
+    await asyncio.to_thread(embedder.warmup)
+    index = index_factory(settings)
+    await index.validate_collection()
     repository, engine = repository_factory(settings.database_url)
     try:
-        embedder = embedder_factory(settings)
-        await asyncio.to_thread(embedder.warmup)
-        index = index_factory(settings)
-        await index.ensure_collection()
         if created_by_user_id is None:
             created_by_user_id = await _first_user_in_tenant(repository, tenant_id)
         parsed_documents = await GitConnector(repo_url, branch).fetch()

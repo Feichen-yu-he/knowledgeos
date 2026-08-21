@@ -28,6 +28,7 @@ class FakeQdrantClient:
         self.collection_error: Exception | None = None
         self.total_count_error: Exception | None = None
         self.version_count_error: Exception | None = None
+        self.alias_readback_target: str | None = None
 
     def get_aliases(self) -> object:
         self.events.append("get_aliases")
@@ -94,7 +95,9 @@ class FakeQdrantClient:
                 self.aliases.pop(operation.delete_alias.alias_name, None)
             elif isinstance(operation, CreateAliasOperation):
                 create = operation.create_alias
-                self.aliases[create.alias_name] = create.collection_name
+                self.aliases[create.alias_name] = (
+                    self.alias_readback_target or create.collection_name
+                )
 
 
 def collection_info(params: VectorParams) -> object:
@@ -331,3 +334,105 @@ async def test_correct_alias_schema_and_payload_version_are_valid() -> None:
     assert version_filter is not None
     assert version_filter.must[0].key == "embedding_model_version"
     assert version_filter.must[0].match.value == "bge-m3-v1"
+
+
+@pytest.mark.asyncio
+async def test_fresh_init_creates_expected_physical_then_alias_and_reads_back() -> None:
+    client = FakeQdrantClient()
+
+    await QdrantLifecycle(Settings(), client).initialize_alias()
+
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+    assert client.events == [
+        "get_aliases",
+        "get_collections",
+        "create_collection:knowledgeos-bge-m3-v1",
+        "get_collection:knowledgeos-bge-m3-v1",
+        "update_collection_aliases",
+        "get_aliases",
+        "get_collections",
+    ]
+    params = client.collections["knowledgeos-bge-m3-v1"]
+    assert params.size == 1024
+    assert params.distance == Distance.COSINE
+
+
+@pytest.mark.asyncio
+async def test_existing_expected_physical_only_adds_missing_alias() -> None:
+    client = FakeQdrantClient()
+    add_expected_collection(client)
+
+    await QdrantLifecycle(Settings(), client).initialize_alias()
+
+    assert client.events == [
+        "get_aliases",
+        "get_collections",
+        "get_collection:knowledgeos-bge-m3-v1",
+        "update_collection_aliases",
+        "get_aliases",
+        "get_collections",
+    ]
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+
+
+@pytest.mark.asyncio
+async def test_correct_existing_alias_is_idempotent() -> None:
+    client = FakeQdrantClient()
+    add_expected_collection(client)
+    add_correct_alias(client)
+
+    await QdrantLifecycle(Settings(), client).initialize_alias()
+
+    assert client.events == [
+        "get_aliases",
+        "get_collections",
+        "get_collection:knowledgeos-bge-m3-v1",
+    ]
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+
+
+@pytest.mark.asyncio
+async def test_init_rejects_physical_collection_named_like_alias() -> None:
+    client = FakeQdrantClient()
+    add_collection(
+        client,
+        "knowledgeos-bge-m3-current",
+        VectorParams(size=1024, distance=Distance.COSINE),
+    )
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).initialize_alias()
+
+    assert_indexing_failure(raised.value, "physical collection must not use logical Alias name")
+    assert client.events == ["get_aliases", "get_collections"]
+
+
+@pytest.mark.asyncio
+async def test_init_rejects_existing_wrong_alias_target() -> None:
+    client = FakeQdrantClient()
+    add_collection(
+        client,
+        "knowledgeos-bge-m3-v0",
+        VectorParams(size=1024, distance=Distance.COSINE),
+    )
+    client.aliases["knowledgeos-bge-m3-current"] = "knowledgeos-bge-m3-v0"
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).initialize_alias()
+
+    assert_indexing_failure(raised.value, "Alias target must equal configured physical collection")
+    assert client.events == ["get_aliases", "get_collections"]
+
+
+@pytest.mark.asyncio
+async def test_init_rejects_alias_readback_mismatch() -> None:
+    client = FakeQdrantClient()
+    client.alias_readback_target = "knowledgeos-bge-m3-v0"
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).initialize_alias()
+
+    assert_indexing_failure(
+        raised.value, "Alias readback does not match configured physical collection"
+    )
+    assert client.events[-2:] == ["get_aliases", "get_collections"]

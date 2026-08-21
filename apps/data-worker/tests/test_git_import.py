@@ -56,7 +56,10 @@ class FakeIndex:
         self.replaced: list[dict] = []
         self.deleted: list[list] = []
 
-    async def ensure_collection(self) -> None:
+    async def initialize_collection(self) -> None:
+        raise AssertionError("Git import must not initialize Qdrant")
+
+    async def validate_collection(self) -> None:
         return None
 
     async def replace_document(self, **kwargs: object) -> list:
@@ -154,3 +157,30 @@ async def test_duplicate_import_is_skipped(git_repo: str) -> None:
     assert result == {"imported": 0, "skipped": 2}
     assert index.replaced == []
     assert repository.added == []
+
+
+async def test_import_validates_qdrant_before_repository_construction(git_repo: str) -> None:
+    events: list[str] = []
+
+    class RecordingIndex(FakeIndex):
+        async def validate_collection(self) -> None:
+            events.append("validate_collection")
+
+    def repository_factory(_: str) -> tuple[FakeRepository, FakeEngine]:
+        assert events == ["validate_collection"]
+        return FakeRepository(duplicates=[uuid4()]), FakeEngine()
+
+    result = await import_git_repo(
+        _settings(),
+        repo_url=git_repo,
+        branch="main",
+        tenant_id=uuid4(),
+        knowledge_base_id=uuid4(),
+        created_by_user_id=uuid4(),
+        embedder_factory=FakeEmbedder,
+        repository_factory=repository_factory,
+        index_factory=lambda _: RecordingIndex(),
+    )
+
+    assert result == {"imported": 0, "skipped": 2}
+    assert events == ["validate_collection"]

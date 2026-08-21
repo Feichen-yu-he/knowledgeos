@@ -64,14 +64,14 @@ async def run_platform_initialization(
     reranker_factory: Callable[[Settings], BgeRerankerPrewarmer] = BgeRerankerPrewarmer,
     index_factory: Callable[[Settings], QdrantIndex] = QdrantIndex,
 ) -> None:
-    """Validate only model and Qdrant readiness; never connect to Redis or PostgreSQL."""
+    """Warm models and initialize Qdrant; never connect to Redis or PostgreSQL."""
     embedder = embedder_factory(settings)
     await asyncio.to_thread(embedder.warmup)
     warm_tokenization()
     reranker = reranker_factory(settings)
     await asyncio.to_thread(reranker.warmup)
     index = index_factory(settings)
-    await index.ensure_collection()
+    await index.initialize_collection()
     print("KNOWLEDGEOS_PLATFORM_INIT_OK")
 
 
