@@ -65,16 +65,30 @@ async def test_incompatible_collection_refuses_startup(params: VectorParams) -> 
 @pytest.mark.asyncio
 async def test_alias_resolves_to_physical_collection() -> None:
     client = Client(True, VectorParams(size=1024, distance=Distance.COSINE))
-    client.aliases = [SimpleNamespace(alias_name="current", collection_name="v1")]
-    index = QdrantIndex(Settings(qdrant_collection_name="current"), client=client)
-    await index.ensure_collection()  # resolves "current" -> "v1" and validates it
+    client.aliases = [
+        SimpleNamespace(
+            alias_name="knowledgeos-bge-m3-current",
+            collection_name="knowledgeos-bge-m3-v1",
+        )
+    ]
+    index = QdrantIndex(
+        Settings(qdrant_collection_name="knowledgeos-bge-m3-current"), client=client
+    )
+    await index.ensure_collection()  # resolves canonical Alias to physical collection and validates it
 
 
 @pytest.mark.asyncio
 async def test_alias_to_missing_collection_is_rejected() -> None:
     client = Client(False)
-    client.aliases = [SimpleNamespace(alias_name="current", collection_name="v1")]
-    index = QdrantIndex(Settings(qdrant_collection_name="current"), client=client)
+    client.aliases = [
+        SimpleNamespace(
+            alias_name="knowledgeos-bge-m3-current",
+            collection_name="knowledgeos-bge-m3-v1",
+        )
+    ]
+    index = QdrantIndex(
+        Settings(qdrant_collection_name="knowledgeos-bge-m3-current"), client=client
+    )
     with pytest.raises(ProcessingError, match="points to missing"):
         await index.ensure_collection()
 
