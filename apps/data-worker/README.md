@@ -33,7 +33,7 @@ Chunks are embedded using dense `BAAI/bge-m3` vectors (1024 dimensions), normali
 
 Before connecting a Consumer Group, the Worker eagerly loads BGE-M3 from `EMBEDDING_CACHE_DIR` and validates one minimal embedding. A model-download or load failure exits startup before any Redis message is claimed. Future Compose wiring should inject `EMBEDDING_CACHE_DIR` and mount the same directory as persistent writable storage; no TLS verification is disabled or bypassed.
 
-At startup the worker creates or validates `knowledgeos-bge-m3-v1`: a single 1024-dimensional dense vector with cosine distance. An incompatible existing collection stops startup. Point IDs are the same pre-generated UUIDs used for PostgreSQL `document_chunks.id`; payload contains filterable tenant/knowledge-base/document IDs, version, status, source metadata, chunk metadata, embedding/parser/chunker versions, and optional content—never object keys or credentials.
+Qdrant uses `knowledgeos-bge-m3-current` only as the logical Alias used by normal Worker writes and RAG reads. Physical Collections are versioned as `knowledgeos-${EMBEDDING_MODEL_VERSION}`; the initial physical Collection is `knowledgeos-bge-m3-v1`. Both use a single 1024-dimensional dense vector with cosine distance. Point IDs are the same pre-generated UUIDs used for PostgreSQL `document_chunks.id`; payload contains filterable tenant/knowledge-base/document IDs, version, status, source metadata, chunk metadata, embedding/parser/chunker versions, and optional content—never object keys or credentials.
 
 `ready` now means that every current-version chunk has been embedded, durably upserted and verified in Qdrant, and then committed with the final PostgreSQL state. Reprocessing deletes old document points first. If PostgreSQL finalization fails after Qdrant upsert, the worker makes a best-effort point deletion and leaves the Redis message pending for recovery.
 
@@ -42,3 +42,76 @@ Redis `NOGROUP` responses during reads, pending recovery, heartbeats, or ACKs ca
 Continuous `NOGROUP` responses use `WORKER_REDIS_NOGROUP_MAX_ATTEMPTS` (default 3) with a linear `WORKER_REDIS_NOGROUP_BACKOFF_MS` delay (default 250ms). Once exhausted, that Redis operation returns without ACKing a non-terminal message; the normal polling loop tries again later.
 
 OCR, Hybrid Search, reranking, LLM generation, Citation, and the RAG service are outside this worker.
+
+## Qdrant lifecycle operations
+
+The lifecycle contract is controlled by three environment variables:
+
+```text
+QDRANT_COLLECTION_NAME=knowledgeos-bge-m3-current
+QDRANT_EXPECTED_PHYSICAL_COLLECTION_NAME=knowledgeos-bge-m3-v1
+EMBEDDING_MODEL_VERSION=bge-m3-v1
+```
+
+`QDRANT_COLLECTION_NAME` is always the logical Alias. `QDRANT_EXPECTED_PHYSICAL_COLLECTION_NAME` must equal `knowledgeos-${EMBEDDING_MODEL_VERSION}` and must differ from the Alias. Rebuild, validation, snapshot, and cleanup operations address physical Collection names; normal Worker and RAG traffic addresses the Alias.
+
+`platform-init` is the only automatic owner of initial Qdrant creation. On a fresh instance it creates the expected physical Collection, validates it, creates the Alias, and reads the mapping back. Ordinary Worker startup and Git import only validate existing state and fail closed before consuming work if the Alias, physical target, schema, or payload version is wrong. They never create or repair lifecycle state.
+
+### Rebuild and switch
+
+Run upgrades inside the maintenance fence below. Rebuild v2 with v2-only configuration while the live Alias still points to v1:
+
+```bash
+QDRANT_COLLECTION_NAME=knowledgeos-bge-m3-current \
+QDRANT_EXPECTED_PHYSICAL_COLLECTION_NAME=knowledgeos-bge-m3-v2 \
+EMBEDDING_MODEL_VERSION=bge-m3-v2 \
+uv run python src/rebuild_collection.py --rebuild knowledgeos-bge-m3-v2
+```
+
+After count and payload-version validation and after persisting the v2 deployment configuration, switch the Alias atomically and verify it by readback:
+
+```bash
+QDRANT_COLLECTION_NAME=knowledgeos-bge-m3-current \
+QDRANT_EXPECTED_PHYSICAL_COLLECTION_NAME=knowledgeos-bge-m3-v2 \
+EMBEDDING_MODEL_VERSION=bge-m3-v2 \
+uv run python src/rebuild_collection.py \
+  --switch-alias knowledgeos-bge-m3-current \
+  --to knowledgeos-bge-m3-v2
+```
+
+For rollback, stop traffic, restore the v1 deployment configuration first, and use the same guarded switch path with restored v1 Settings:
+
+```bash
+QDRANT_COLLECTION_NAME=knowledgeos-bge-m3-current \
+QDRANT_EXPECTED_PHYSICAL_COLLECTION_NAME=knowledgeos-bge-m3-v1 \
+EMBEDDING_MODEL_VERSION=bge-m3-v1 \
+uv run python src/rebuild_collection.py \
+  --switch-alias knowledgeos-bge-m3-current \
+  --to knowledgeos-bge-m3-v1
+
+QDRANT_COLLECTION_NAME=knowledgeos-bge-m3-current \
+QDRANT_EXPECTED_PHYSICAL_COLLECTION_NAME=knowledgeos-bge-m3-v1 \
+EMBEDDING_MODEL_VERSION=bge-m3-v1 \
+uv run python src/platform_init.py
+```
+
+Only restart traffic after `platform-init` succeeds with the restored configuration.
+
+### Maintenance fence
+
+Perform embedding upgrades with business traffic and ingestion stopped, in this order:
+
+1. Record the current Alias target and snapshot the old physical Collection.
+2. Rebuild v2 with the v2-only environment while the live Alias remains on v1.
+3. Validate the v2 total count and `embedding_model_version` count.
+4. Persist the v2 deployment configuration.
+5. Switch `knowledgeos-bge-m3-current` to v2 and read the mapping back.
+6. Run `platform-init` with v2 configuration; do not start services if it fails.
+7. Start RAG, Worker, and API, then run retrieval smoke tests.
+8. Retain v1 throughout the observation period.
+
+Rollback follows the reverse operational boundary: stop services, restore v1 configuration, switch the Alias to v1, run `platform-init`, and only then restart traffic.
+
+If a physical Collection named `knowledgeos-bge-m3-current` exists, all lifecycle paths report an explicit conflict and stop. They never delete, rename, or migrate it automatically. Keep traffic stopped and perform an explicit operator-managed migration outside startup; do not remove the conflicting Collection until its data and rollback requirements have been independently resolved.
+
+Old physical Collections are deliberately retained after switching so rollback remains available. A Qdrant Collection snapshot does not capture the deployment's logical intent: record the Alias-to-physical mapping separately from every snapshot.
