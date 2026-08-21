@@ -18,11 +18,16 @@ class FakeQdrantClient:
     def __init__(self) -> None:
         self.aliases: dict[str, str] = {}
         self.collections: dict[str, VectorParams] = {}
+        self.collection_info: dict[str, object] = {}
         self.total_counts: dict[str, int] = {}
         self.version_counts: dict[tuple[str, str], int] = {}
         self.events: list[str] = []
         self.count_filters: list[Filter | None] = []
         self.aliases_error: Exception | None = None
+        self.collections_error: Exception | None = None
+        self.collection_error: Exception | None = None
+        self.total_count_error: Exception | None = None
+        self.version_count_error: Exception | None = None
 
     def get_aliases(self) -> object:
         self.events.append("get_aliases")
@@ -37,14 +42,17 @@ class FakeQdrantClient:
 
     def get_collections(self) -> object:
         self.events.append("get_collections")
+        if self.collections_error is not None:
+            raise self.collections_error
         return SimpleNamespace(
             collections=[SimpleNamespace(name=name) for name in self.collections]
         )
 
     def get_collection(self, collection_name: str) -> object:
         self.events.append(f"get_collection:{collection_name}")
-        params = self.collections[collection_name]
-        return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=params)))
+        if self.collection_error is not None:
+            raise self.collection_error
+        return self.collection_info[collection_name]
 
     def count(
         self,
@@ -55,8 +63,12 @@ class FakeQdrantClient:
         assert exact is True
         self.count_filters.append(count_filter)
         if count_filter is None:
+            if self.total_count_error is not None:
+                raise self.total_count_error
             count = self.total_counts.get(collection_name, 0)
         else:
+            if self.version_count_error is not None:
+                raise self.version_count_error
             condition = count_filter.must[0]
             count = self.version_counts.get(
                 (collection_name, str(condition.match.value)),
@@ -72,6 +84,7 @@ class FakeQdrantClient:
     ) -> None:
         self.events.append(f"create_collection:{collection_name}")
         self.collections[collection_name] = vectors_config
+        self.collection_info[collection_name] = collection_info(vectors_config)
         self.total_counts[collection_name] = 0
 
     def update_collection_aliases(self, change_aliases_operations: list[object]) -> None:
@@ -84,10 +97,23 @@ class FakeQdrantClient:
                 self.aliases[create.alias_name] = create.collection_name
 
 
+def collection_info(params: VectorParams) -> object:
+    return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(vectors=params)))
+
+
+def add_collection(client: FakeQdrantClient, name: str, params: VectorParams) -> None:
+    client.collections[name] = params
+    client.collection_info[name] = collection_info(params)
+
+
 def add_expected_collection(client: FakeQdrantClient) -> None:
-    client.collections["knowledgeos-bge-m3-v1"] = VectorParams(
-        size=1024,
-        distance=Distance.COSINE,
+    add_collection(
+        client,
+        "knowledgeos-bge-m3-v1",
+        VectorParams(
+            size=1024,
+            distance=Distance.COSINE,
+        ),
     )
 
 
@@ -96,7 +122,11 @@ def add_correct_alias(client: FakeQdrantClient) -> None:
 
 
 def assert_indexing_failure(error: ProcessingError, fragment: str) -> None:
-    assert error.code == "indexing_failed"
+    assert_processing_failure(error, "indexing_failed", fragment)
+
+
+def assert_processing_failure(error: ProcessingError, code: str, fragment: str) -> None:
+    assert error.code == code
     assert fragment in error.safe_message
 
 
@@ -113,19 +143,36 @@ async def test_catalog_lookup_failure_does_not_fall_back_to_physical_name() -> N
 
 
 @pytest.mark.asyncio
+async def test_collection_catalog_failure_uses_provided_error_code() -> None:
+    client = FakeQdrantClient()
+    client.collections_error = RuntimeError("offline")
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).read_catalog(error_code="preflight_failed")
+
+    assert_processing_failure(
+        raised.value,
+        "preflight_failed",
+        "Alias and collection catalog is unavailable",
+    )
+
+
+@pytest.mark.asyncio
 async def test_physical_collection_named_like_alias_is_a_conflict() -> None:
     client = FakeQdrantClient()
     add_correct_alias(client)
     add_expected_collection(client)
-    client.collections["knowledgeos-bge-m3-current"] = VectorParams(
-        size=1024,
-        distance=Distance.COSINE,
+    add_collection(
+        client,
+        "knowledgeos-bge-m3-current",
+        VectorParams(size=1024, distance=Distance.COSINE),
     )
 
     with pytest.raises(ProcessingError) as raised:
         await QdrantLifecycle(Settings(), client).validate_runtime_alias()
 
     assert_indexing_failure(raised.value, "physical collection must not use logical Alias name")
+    assert "knowledgeos-bge-m3-current" in raised.value.safe_message
 
 
 @pytest.mark.asyncio
@@ -169,12 +216,75 @@ async def test_alias_target_must_exist_in_physical_catalog() -> None:
 async def test_target_requires_one_dense_cosine_1024_vector() -> None:
     client = FakeQdrantClient()
     add_correct_alias(client)
-    client.collections["knowledgeos-bge-m3-v1"] = VectorParams(size=768, distance=Distance.DOT)
+    add_collection(
+        client,
+        "knowledgeos-bge-m3-v1",
+        VectorParams(size=768, distance=Distance.DOT),
+    )
 
     with pytest.raises(ProcessingError) as raised:
         await QdrantLifecycle(Settings(), client).validate_runtime_alias()
 
     assert_indexing_failure(raised.value, "one 1024-dimensional cosine vector")
+
+
+@pytest.mark.asyncio
+async def test_collection_info_failure_uses_provided_error_code() -> None:
+    client = FakeQdrantClient()
+    client.collection_error = RuntimeError("offline")
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_physical(
+            "knowledgeos-bge-m3-v1",
+            expected_version=None,
+            error_code="preflight_failed",
+        )
+
+    assert_processing_failure(
+        raised.value,
+        "preflight_failed",
+        "physical collection schema is unavailable",
+    )
+
+
+@pytest.mark.asyncio
+async def test_unfiltered_count_failure_uses_provided_error_code() -> None:
+    client = FakeQdrantClient()
+    add_expected_collection(client)
+    client.total_count_error = RuntimeError("offline")
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_physical(
+            "knowledgeos-bge-m3-v1",
+            expected_version=None,
+            error_code="preflight_failed",
+        )
+
+    assert_processing_failure(
+        raised.value,
+        "preflight_failed",
+        "physical collection point counts are unavailable",
+    )
+
+
+@pytest.mark.asyncio
+async def test_filtered_version_count_failure_uses_provided_error_code() -> None:
+    client = FakeQdrantClient()
+    add_expected_collection(client)
+    client.version_count_error = RuntimeError("offline")
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(Settings(), client).validate_physical(
+            "knowledgeos-bge-m3-v1",
+            expected_version="bge-m3-v1",
+            error_code="preflight_failed",
+        )
+
+    assert_processing_failure(
+        raised.value,
+        "preflight_failed",
+        "physical collection point counts are unavailable",
+    )
 
 
 @pytest.mark.asyncio

@@ -115,7 +115,8 @@ class QdrantLifecycle:
 
         if alias_name in catalog.physical_names:
             raise ProcessingError(
-                "indexing_failed", "Qdrant physical collection must not use logical Alias name"
+                "indexing_failed",
+                f"Qdrant physical collection must not use logical Alias name {alias_name}",
             )
         if catalog.alias_target is None:
             raise ProcessingError("indexing_failed", "Qdrant Alias is missing")
