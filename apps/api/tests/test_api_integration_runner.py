@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import os
 import shutil
-import socket
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -13,19 +13,40 @@ API_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = API_ROOT.parents[1]
 REAL_POSTGRES_TEST = API_ROOT / "tests/test_ingestion_job_active_unique_migration_postgres.py"
 INTEGRATION_RUNNER = REPOSITORY_ROOT / "infra/scripts/run-api-integration-tests.sh"
+TEST_INFRASTRUCTURE_ENVIRONMENT_VARIABLES = (
+    "TEST_DATABASE_URL",
+    "TEST_REDIS_URL",
+    "TEST_OBJECT_STORAGE_BUCKET",
+    "TEST_QDRANT_COLLECTION_NAME",
+)
+DEVELOPMENT_INFRASTRUCTURE_ENVIRONMENT_VARIABLES = (
+    "DATABASE_URL",
+    "REDIS_URL",
+    "OBJECT_STORAGE_BUCKET",
+    "QDRANT_COLLECTION_NAME",
+)
 
 
-def _unused_tcp_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
-
-
-def test_configured_but_unreachable_postgres_fails_instead_of_skipping() -> None:
-    port = _unused_tcp_port()
+def _clean_subprocess_environment(**overrides: str) -> dict[str, str]:
     environment = os.environ.copy()
-    environment["TEST_DATABASE_URL"] = (
-        f"postgresql+asyncpg://knowledgeos_test@127.0.0.1:{port}/knowledgeos_test"
+    for name in (
+        *TEST_INFRASTRUCTURE_ENVIRONMENT_VARIABLES,
+        *DEVELOPMENT_INFRASTRUCTURE_ENVIRONMENT_VARIABLES,
+    ):
+        environment.pop(name, None)
+    environment.update(overrides)
+    return environment
+
+
+def test_configured_but_unreachable_postgres_fails_instead_of_skipping(
+    tmp_path: Path,
+) -> None:
+    missing_socket_directory = tmp_path / "missing-postgres-socket"
+    environment = _clean_subprocess_environment(
+        TEST_DATABASE_URL=(
+            "postgresql+asyncpg://knowledgeos_test@/knowledgeos_test"
+            f"?host={quote(str(missing_socket_directory), safe='')}"
+        )
     )
 
     result = subprocess.run(
@@ -101,8 +122,7 @@ def test_zero_skip_gate_probe() -> None:
 
 
 def test_fail_on_skipped_option_returns_nonzero_for_a_skipped_test() -> None:
-    environment = os.environ.copy()
-    environment["KNOWLEDGEOS_FORCE_SKIP_PROBE"] = "1"
+    environment = _clean_subprocess_environment(KNOWLEDGEOS_FORCE_SKIP_PROBE="1")
     result = subprocess.run(
         [
             sys.executable,
