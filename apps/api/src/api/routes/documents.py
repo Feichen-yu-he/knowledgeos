@@ -14,7 +14,6 @@ from api.schemas.document import (
     IngestionJobResponse,
     UploadedDocumentResponse,
 )
-from clients.ingestion_queue import IngestionQueue, get_ingestion_queue
 from clients.object_storage import (
     ObjectStorageClient,
     ObjectStorageConfigurationError,
@@ -53,7 +52,6 @@ async def post_knowledge_base_document(
     current_user: Annotated[CurrentUser, Depends(require_active_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     object_storage: Annotated[ObjectStorageClient, Depends(get_object_storage_client)],
-    ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
     file: Annotated[UploadFile, File(...)],
     security_level: Annotated[int, Form(ge=0, le=3)] = 1,
     owner: Annotated[str | None, Form()] = None,
@@ -77,7 +75,6 @@ async def post_knowledge_base_document(
             owner=owner,
             effective_date=effective_date,
             expiry_date=expiry_date,
-            ingestion_queue=ingestion_queue,
         )
     except KnowledgeBaseNotFoundError:
         raise _knowledge_base_not_found() from None
@@ -126,14 +123,12 @@ async def post_document_ingestion_job_retry(
     document_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_active_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
 ) -> IngestionJobResponse:
     try:
         return await retry_document_ingestion(
             session,
             current_user=current_user,
             document_id=document_id,
-            ingestion_queue=ingestion_queue,
         )
     except (DocumentNotFoundError, KnowledgeBaseNotFoundError):
         raise HTTPException(
@@ -157,7 +152,6 @@ async def post_document_version(
     current_user: Annotated[CurrentUser, Depends(require_active_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     object_storage: Annotated[ObjectStorageClient, Depends(get_object_storage_client)],
-    ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
     file: Annotated[UploadFile, File(...)],
     security_level: Annotated[int, Form(ge=0, le=3)] = 1,
     owner: Annotated[str | None, Form()] = None,
@@ -181,7 +175,6 @@ async def post_document_version(
             owner=owner,
             effective_date=effective_date,
             expiry_date=expiry_date,
-            ingestion_queue=ingestion_queue,
         )
     except (DocumentNotFoundError, KnowledgeBaseNotFoundError):
         raise HTTPException(
@@ -218,14 +211,12 @@ async def delete_document_route(
     document_id: UUID,
     current_user: Annotated[CurrentUser, Depends(require_active_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    ingestion_queue: Annotated[IngestionQueue, Depends(get_ingestion_queue)],
 ) -> DeletedDocumentResponse:
     try:
         return await delete_document(
             session,
             current_user=current_user,
             document_id=document_id,
-            ingestion_queue=ingestion_queue,
         )
     except (DocumentNotFoundError, KnowledgeBaseNotFoundError):
         raise HTTPException(

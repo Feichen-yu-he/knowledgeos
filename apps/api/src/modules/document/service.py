@@ -20,12 +20,12 @@ from api.schemas.document import (
     LatestIngestionJobResponse,
     UploadedDocumentResponse,
 )
-from clients.ingestion_queue import IngestionQueue, IngestionQueueError, get_ingestion_queue
 from clients.object_storage import ObjectStorageClient, ObjectStorageError
 from core.config import Settings
 from modules.document.models import Document, DocumentSourceType, DocumentStatus
 from modules.identity.auth_service import CurrentUser
 from modules.ingestion.models import IngestionJob, IngestionJobStatus, IngestionJobType
+from modules.ingestion.outbox import stage_ingestion_outbox
 from modules.knowledge_base.models import (
     KnowledgeBase,
     KnowledgeBaseMember,
@@ -135,7 +135,6 @@ async def upload_document(
     owner: str | None,
     effective_date: date | None,
     expiry_date: date | None,
-    ingestion_queue: IngestionQueue | None = None,
 ) -> UploadedDocumentResponse:
     """Store an object then atomically persist its document metadata and queued ingest job."""
     knowledge_base, member_role = await _get_visible_knowledge_base(
@@ -203,6 +202,14 @@ async def upload_document(
     try:
         session.add_all([document, job])
         await session.flush()
+        stage_ingestion_outbox(
+            session,
+            job=job,
+            security_level=document.security_level,
+            trace_id=current_user.auth.trace_id,
+            occurred_at=datetime.now(UTC),
+        )
+        await session.flush()
         await session.commit()
     except Exception as error:
         await session.rollback()
@@ -213,13 +220,6 @@ async def upload_document(
             cause=error,
         )
         raise
-
-    await _publish_queued_job(
-        ingestion_queue=ingestion_queue or get_ingestion_queue(),
-        job=job,
-        current_user=current_user,
-        security_level=document.security_level,
-    )
 
     return UploadedDocumentResponse(
         document=_to_document_response(document), ingestion_job=_to_ingestion_job_response(job)
@@ -237,7 +237,6 @@ async def create_document_version(
     owner: str | None,
     effective_date: date | None,
     expiry_date: date | None,
-    ingestion_queue: IngestionQueue | None = None,
 ) -> UploadedDocumentResponse:
     """Upload a non-current replacement that becomes current only after worker finalization.
 
@@ -349,6 +348,14 @@ async def create_document_version(
     try:
         session.add_all([replacement, job])
         await session.flush()
+        stage_ingestion_outbox(
+            session,
+            job=job,
+            security_level=replacement.security_level,
+            trace_id=current_user.auth.trace_id,
+            occurred_at=datetime.now(UTC),
+        )
+        await session.flush()
         await session.commit()
     except Exception as error:
         await session.rollback()
@@ -360,12 +367,6 @@ async def create_document_version(
         )
         raise
 
-    await _publish_queued_job(
-        ingestion_queue=ingestion_queue or get_ingestion_queue(),
-        job=job,
-        current_user=current_user,
-        security_level=replacement.security_level,
-    )
     return UploadedDocumentResponse(
         document=_to_document_response(replacement), ingestion_job=_to_ingestion_job_response(job)
     )
@@ -419,7 +420,6 @@ async def retry_document_ingestion(
     *,
     current_user: CurrentUser,
     document_id: UUID,
-    ingestion_queue: IngestionQueue | None = None,
 ) -> IngestionJobResponse:
     """Append a reprocess task only when the current failed document's latest task also failed."""
     document = await session.scalar(
@@ -467,16 +467,18 @@ async def retry_document_ingestion(
         document.failure_reason = None
         session.add(retry_job)
         await session.flush()
+        stage_ingestion_outbox(
+            session,
+            job=retry_job,
+            security_level=document.security_level,
+            trace_id=current_user.auth.trace_id,
+            occurred_at=datetime.now(UTC),
+        )
+        await session.flush()
         await session.commit()
     except Exception:
         await session.rollback()
         raise
-    await _publish_queued_job(
-        ingestion_queue=ingestion_queue or get_ingestion_queue(),
-        job=retry_job,
-        current_user=current_user,
-        security_level=document.security_level,
-    )
     return _to_ingestion_job_response(retry_job)
 
 
@@ -485,13 +487,12 @@ async def delete_document(
     *,
     current_user: CurrentUser,
     document_id: UUID,
-    ingestion_queue: IngestionQueue | None = None,
 ) -> DeletedDocumentResponse:
     """Soft-delete a ready/failed document and append one durable delete job.
 
-    A repeat request returns the original deletion job without publishing a duplicate event.
-    Source objects and document chunks deliberately remain available for worker-side cleanup and
-    audit.
+    A repeat request returns the original deletion job without creating a second job or outbox
+    fact. Source objects and document chunks deliberately remain available for worker-side cleanup
+    and audit.
     """
     document = await session.scalar(
         select(Document)
@@ -539,6 +540,14 @@ async def delete_document(
         document.deleted_at = datetime.now(UTC)
         session.add(delete_job)
         await session.flush()
+        stage_ingestion_outbox(
+            session,
+            job=delete_job,
+            security_level=document.security_level,
+            trace_id=current_user.auth.trace_id,
+            occurred_at=datetime.now(UTC),
+        )
+        await session.flush()
         await session.commit()
     except Exception:
         await session.rollback()
@@ -546,12 +555,6 @@ async def delete_document(
 
     await session.refresh(document)
     await session.refresh(delete_job)
-    await _publish_queued_job(
-        ingestion_queue=ingestion_queue or get_ingestion_queue(),
-        job=delete_job,
-        current_user=current_user,
-        security_level=document.security_level,
-    )
     return DeletedDocumentResponse(
         document=_to_document_response(document),
         ingestion_job=_to_ingestion_job_response(delete_job),
@@ -650,28 +653,6 @@ async def _compensate_object_upload(
             current_user.auth.tenant_id,
             object_key,
             type(cause).__name__,
-        )
-
-
-async def _publish_queued_job(
-    *,
-    ingestion_queue: IngestionQueue,
-    job: IngestionJob,
-    current_user: CurrentUser,
-    security_level: int,
-) -> None:
-    """Best-effort post-commit event publication; queued PostgreSQL facts are never rolled back."""
-    try:
-        await ingestion_queue.publish_queued_job(
-            job=job, security_level=security_level, trace_id=current_user.auth.trace_id
-        )
-    except IngestionQueueError:
-        logger.exception(
-            "ingestion_job_event_publish_failed trace_id=%s tenant_id=%s document_id=%s job_id=%s",
-            current_user.auth.trace_id,
-            job.tenant_id,
-            job.document_id,
-            job.id,
         )
 
 

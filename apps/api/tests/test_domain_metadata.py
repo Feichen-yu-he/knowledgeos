@@ -5,6 +5,7 @@ from modules.document.chunk_models import DocumentChunk
 from modules.document.models import Document, DocumentStatus
 from modules.identity.models import Department, Role, User, UserRole
 from modules.ingestion.models import IngestionJob, IngestionJobStatus
+from modules.ingestion.outbox import IngestionJobOutbox
 from modules.knowledge_base.models import KnowledgeBase, KnowledgeBaseMember
 from repositories.base import Base
 
@@ -26,7 +27,7 @@ def _check_constraint_names(table_name: str) -> set[str]:
 
 
 def test_metadata_includes_all_domain_tables() -> None:
-    assert len(ALL_MODELS) == 15
+    assert len(ALL_MODELS) == 16
     assert set(Base.metadata.tables) == {
         "tenants",
         "users",
@@ -38,6 +39,7 @@ def test_metadata_includes_all_domain_tables() -> None:
         "documents",
         "document_chunks",
         "ingestion_jobs",
+        "ingestion_job_outbox",
         "conversations",
         "messages",
         "rag_runs",
@@ -59,6 +61,15 @@ def test_metadata_includes_all_domain_tables() -> None:
         "documents": ("created_at", "updated_at", "deleted_at"),
         "document_chunks": ("created_at", "updated_at"),
         "ingestion_jobs": ("created_at", "started_at", "completed_at"),
+        "ingestion_job_outbox": (
+            "created_at",
+            "next_attempt_at",
+            "lease_expires_at",
+            "first_published_at",
+            "last_published_at",
+            "completed_at",
+            "last_attempt_at",
+        ),
         "conversations": ("created_at", "updated_at"),
         "messages": ("created_at",),
         "rag_runs": ("created_at",),
@@ -114,6 +125,14 @@ def test_document_and_ingestion_statuses_and_database_checks() -> None:
         "ck_ingestion_jobs_max_retries_nonnegative",
         "ck_ingestion_jobs_retry_count_within_max",
     } <= _check_constraint_names("ingestion_jobs")
+    assert {
+        "ck_ingestion_outbox_attempt_nonnegative",
+        "ck_ingestion_outbox_failure_nonnegative",
+        "ck_ingestion_outbox_failure_within_attempts",
+        "ck_ingestion_outbox_lease_consistency",
+        "ck_ingestion_outbox_publish_timestamps",
+    } <= _check_constraint_names("ingestion_job_outbox")
+    assert IngestionJobOutbox.__table__.c.last_error.type.length == 1000
 
     assert KnowledgeBase.__table__.c.tenant_id.nullable is False
     assert KnowledgeBaseMember.__table__.c.tenant_id.nullable is False

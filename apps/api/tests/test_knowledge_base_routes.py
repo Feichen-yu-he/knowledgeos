@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from unittest.mock import ANY, AsyncMock
+from datetime import UTC, datetime, timedelta
+from unittest.mock import ANY
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,12 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 from sqlalchemy.exc import OperationalError
 
-from clients.ingestion_queue import (
-    INGESTION_EVENT_VERSION,
-    INGESTION_QUEUED_EVENT_TYPE,
-    IngestionQueueError,
-    get_ingestion_queue,
-)
+from clients.ingestion_queue import get_ingestion_queue
 from clients.object_storage import ObjectStorageError, get_object_storage_client
 from core.config import get_settings
 from core.security import create_access_token
@@ -29,6 +25,14 @@ from modules.document.service import upload_document, validate_upload
 from modules.identity.auth_service import AuthContext, CurrentUser
 from modules.identity.models import Role, RoleStatus, User, UserRole, UserStatus
 from modules.ingestion.models import IngestionJob, IngestionJobStatus, IngestionJobType
+from modules.ingestion.outbox import (
+    INGESTION_EVENT_VERSION,
+    INGESTION_QUEUED_EVENT_TYPE,
+    IngestionJobOutbox,
+    recovery_trace_id,
+    stage_ingestion_outbox,
+)
+from modules.ingestion.outbox_repository import PostgresOutboxRepository
 from modules.knowledge_base.models import (
     KnowledgeBase,
     KnowledgeBaseMember,
@@ -265,6 +269,11 @@ async def knowledge_base_test_data(isolated_infrastructure: None) -> KnowledgeBa
                             )
                         )
                     ).all()
+                )
+                await session.execute(
+                    delete(IngestionJobOutbox).where(
+                        IngestionJobOutbox.tenant_id.in_([data.tenant_id, data.other_tenant_id])
+                    )
                 )
                 await session.execute(
                     delete(IngestionJob).where(
@@ -700,19 +709,21 @@ async def test_document_upload_persists_minio_object_document_and_ingestion_job(
     assert job is not None
     assert job.status is IngestionJobStatus.QUEUED
     assert await get_object_storage_client().object_exists(key=document.object_key)
-    events = await _ingestion_events()
-    assert len(events) == 1
+    async with AsyncSessionLocal() as session:
+        outbox = await session.get(IngestionJobOutbox, UUID(payload["ingestion_job"]["id"]))
+    assert outbox is not None
     _assert_queued_event(
-        events[0][1],
+        outbox.payload,
         job_id=payload["ingestion_job"]["id"],
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=payload["document"]["id"],
         job_type="ingest",
         security_level=1,
     )
-    assert content.decode() not in events[0][1].values()
-    assert "knowledgeos-dev-password" not in events[0][1].values()
-    assert "knowledgeos_access_token" not in events[0][1].values()
+    assert content.decode() not in outbox.payload.values()
+    assert "knowledgeos-dev-password" not in outbox.payload.values()
+    assert "knowledgeos_access_token" not in outbox.payload.values()
+    assert await _ingestion_events() == []
 
 
 @pytest.mark.asyncio
@@ -766,15 +777,13 @@ async def test_document_version_upload_preserves_current_source_until_worker_act
     )
     assert replacement is not None and replacement.is_current is False
 
-    events = await _ingestion_events()
-    version_events = [
-        event
-        for _, event in events
-        if event["job_id"] == replacement_payload["ingestion_job"]["id"]
-    ]
-    assert len(version_events) == 1
+    async with AsyncSessionLocal() as session:
+        version_outbox = await session.get(
+            IngestionJobOutbox, UUID(replacement_payload["ingestion_job"]["id"])
+        )
+    assert version_outbox is not None
     _assert_queued_event(
-        version_events[0],
+        version_outbox.payload,
         job_id=replacement_payload["ingestion_job"]["id"],
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=replacement_payload["document"]["id"],
@@ -959,13 +968,11 @@ async def test_document_delete_is_authorized_soft_idempotent_and_queued(
     assert processing_document.status is DocumentStatus.PROCESSING
     assert len(delete_jobs) == 1
 
-    events = await _ingestion_events()
-    delete_events = [
-        event for _, event in events if event["job_id"] == payload["ingestion_job"]["id"]
-    ]
-    assert len(delete_events) == 1
+    async with AsyncSessionLocal() as session:
+        delete_outbox = await session.get(IngestionJobOutbox, UUID(payload["ingestion_job"]["id"]))
+    assert delete_outbox is not None
     _assert_queued_event(
-        delete_events[0],
+        delete_outbox.payload,
         job_id=payload["ingestion_job"]["id"],
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=str(ready_document_id),
@@ -1056,12 +1063,11 @@ async def test_supported_document_types_document_listing_and_failed_retry(
     assert retry_response.json()["status"] == "queued"
     assert retry_response.json()["current_stage"] == "uploaded"
     assert "stage" not in retry_response.json()
-    events = await _ingestion_events()
-    retry_event = next(
-        event for _, event in events if event["job_id"] == retry_response.json()["id"]
-    )
+    async with AsyncSessionLocal() as session:
+        retry_outbox = await session.get(IngestionJobOutbox, UUID(retry_response.json()["id"]))
+    assert retry_outbox is not None
     _assert_queued_event(
-        retry_event,
+        retry_outbox.payload,
         job_id=retry_response.json()["id"],
         tenant_id=knowledge_base_test_data.tenant_id,
         document_id=str(document_id),
@@ -1155,18 +1161,15 @@ async def test_database_failure_compensates_uploaded_object(
 
 
 @pytest.mark.asyncio
-async def test_redis_publish_failure_keeps_uploaded_document_and_queued_job(
+async def test_outbox_flush_failure_rolls_back_document_job_and_uploaded_object(
     knowledge_base_test_data: KnowledgeBaseTestData,
 ) -> None:
     upload = await validate_upload(
         filename="queue-failure.txt",
         content_type="text/plain",
-        content=b"the database facts must survive redis failure",
+        content=b"all database facts must commit or roll back together",
         settings=get_settings(),
     )
-    failing_queue = AsyncMock()
-    failing_queue.publish_queued_job.side_effect = IngestionQueueError("Redis unavailable")
-
     async with AsyncSessionLocal() as session:
         user = await session.get(User, knowledge_base_test_data.admin_user_id)
         tenant = await session.get(Tenant, knowledge_base_test_data.tenant_id)
@@ -1183,28 +1186,204 @@ async def test_redis_publish_failure_keeps_uploaded_document_and_queued_job(
                 trace_id="queue-failure-test",
             ),
         )
-        response = await upload_document(
-            session,
-            current_user=current_user,
-            knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
-            upload=upload,
-            object_storage=get_object_storage_client(),
-            security_level=1,
-            owner=None,
-            effective_date=None,
-            expiry_date=None,
-            ingestion_queue=failing_queue,
-        )
+        original_flush = session.flush
+        document_id: UUID | None = None
+        job_id: UUID | None = None
+        object_key: str | None = None
 
-    assert response.document.status is DocumentStatus.UPLOADED
-    assert response.ingestion_job.status is IngestionJobStatus.QUEUED
+        async def fail_when_outbox_is_staged(*args: object, **kwargs: object) -> None:
+            nonlocal document_id, job_id, object_key
+            if any(isinstance(entity, IngestionJobOutbox) for entity in session.new):
+                raise RuntimeError("forced outbox failure")
+            document = next(
+                (entity for entity in session.new if isinstance(entity, Document)), None
+            )
+            job = next((entity for entity in session.new if isinstance(entity, IngestionJob)), None)
+            if document is not None:
+                document_id = document.id
+                object_key = document.object_key
+            await original_flush(*args, **kwargs)
+            if job is not None:
+                job_id = job.id
+
+        session.flush = fail_when_outbox_is_staged  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="forced outbox failure"):
+            await upload_document(
+                session,
+                current_user=current_user,
+                knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
+                upload=upload,
+                object_storage=get_object_storage_client(),
+                security_level=1,
+                owner=None,
+                effective_date=None,
+                expiry_date=None,
+            )
+
+    assert document_id is not None
+    assert job_id is not None
+    assert object_key is not None
     async with AsyncSessionLocal() as session:
-        document = await session.get(Document, response.document.id)
-        job = await session.get(IngestionJob, response.ingestion_job.id)
-    assert document is not None
-    assert job is not None
-    assert job.status is IngestionJobStatus.QUEUED
-    failing_queue.publish_queued_job.assert_awaited_once()
+        assert await session.get(Document, document_id) is None
+        assert await session.get(IngestionJob, job_id) is None
+        assert await session.get(IngestionJobOutbox, job_id) is None
+    assert not await get_object_storage_client().object_exists(key=object_key)
+
+
+@pytest.mark.asyncio
+async def test_outbox_lease_redelivery_and_completion_are_durable(
+    knowledge_base_test_data: KnowledgeBaseTestData,
+) -> None:
+    job = IngestionJob(
+        id=uuid4(),
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=knowledge_base_test_data.ready_document_id,
+        job_type=IngestionJobType.INGEST,
+        status=IngestionJobStatus.QUEUED,
+        current_stage="queued",
+    )
+    started_at = datetime(2026, 8, 21, 13, 0, tzinfo=UTC)
+    async with AsyncSessionLocal() as session:
+        session.add(job)
+        await session.flush()
+        stage_ingestion_outbox(
+            session,
+            job=job,
+            security_level=1,
+            trace_id="lease-test",
+            occurred_at=started_at,
+        )
+        await session.commit()
+
+    first_repository = PostgresOutboxRepository(AsyncSessionLocal)
+    second_repository = PostgresOutboxRepository(AsyncSessionLocal)
+    claims = await asyncio.gather(
+        first_repository.claim_due(
+            owner="relay-a",
+            now=started_at,
+            lease_expires_at=started_at + timedelta(seconds=30),
+            batch_size=1,
+        ),
+        second_repository.claim_due(
+            owner="relay-b",
+            now=started_at,
+            lease_expires_at=started_at + timedelta(seconds=30),
+            batch_size=1,
+        ),
+    )
+    claimed = [batch[0] for batch in claims if batch]
+    assert len(claimed) == 1
+    assert (
+        await second_repository.claim_due(
+            owner="relay-c",
+            now=started_at + timedelta(seconds=29),
+            lease_expires_at=started_at + timedelta(seconds=59),
+            batch_size=1,
+        )
+        == []
+    )
+    recovered_after_crash = await second_repository.claim_due(
+        owner="relay-c",
+        now=started_at + timedelta(seconds=30),
+        lease_expires_at=started_at + timedelta(seconds=60),
+        batch_size=1,
+    )
+    assert [item.job_id for item in recovered_after_crash] == [job.id]
+
+    await first_repository.record_failed(
+        job_id=job.id,
+        owner="relay-c",
+        attempted_at=started_at + timedelta(seconds=30),
+        next_attempt_at=started_at + timedelta(seconds=32),
+        error="IngestionQueueError: unavailable",
+    )
+    metrics = await first_repository.metrics()
+    assert metrics.backlog_count == 1
+    assert metrics.failure_count == 1
+    assert metrics.last_error == "IngestionQueueError: unavailable"
+    assert (
+        await second_repository.claim_due(
+            owner="relay-b",
+            now=started_at + timedelta(seconds=31),
+            lease_expires_at=started_at + timedelta(seconds=61),
+            batch_size=1,
+        )
+        == []
+    )
+    retry = await second_repository.claim_due(
+        owner="relay-b",
+        now=started_at + timedelta(seconds=32),
+        lease_expires_at=started_at + timedelta(seconds=62),
+        batch_size=1,
+    )
+    assert [item.job_id for item in retry] == [job.id]
+    assert retry[0].failure_count == 1
+    await first_repository.record_published(
+        job_id=job.id,
+        owner="relay-b",
+        attempted_at=started_at + timedelta(seconds=32),
+        next_attempt_at=started_at + timedelta(seconds=92),
+        stream_id="40-0",
+    )
+    redelivery = await second_repository.claim_due(
+        owner="relay-b",
+        now=started_at + timedelta(seconds=92),
+        lease_expires_at=started_at + timedelta(seconds=122),
+        batch_size=1,
+    )
+    assert [item.job_id for item in redelivery] == [job.id]
+    await second_repository.record_published(
+        job_id=job.id,
+        owner="relay-b",
+        attempted_at=started_at + timedelta(seconds=92),
+        next_attempt_at=started_at + timedelta(seconds=152),
+        stream_id="41-0",
+    )
+
+    async with AsyncSessionLocal() as session:
+        stored_job = await session.get(IngestionJob, job.id)
+        assert stored_job is not None
+        stored_job.status = IngestionJobStatus.RUNNING
+        await session.commit()
+    assert await second_repository.mark_completed(now=started_at + timedelta(seconds=93)) == 1
+
+    async with AsyncSessionLocal() as session:
+        stored = await session.get(IngestionJobOutbox, job.id)
+    assert stored is not None
+    assert stored.first_published_at == started_at + timedelta(seconds=32)
+    assert stored.last_published_at == started_at + timedelta(seconds=92)
+    assert stored.last_stream_id == "41-0"
+    assert stored.attempt_count == 3
+    assert stored.failure_count == 1
+    assert stored.last_error == "IngestionQueueError: unavailable"
+    assert stored.completed_at == started_at + timedelta(seconds=93)
+
+
+@pytest.mark.asyncio
+async def test_queued_job_compensation_creates_one_stable_v2_outbox(
+    knowledge_base_test_data: KnowledgeBaseTestData,
+) -> None:
+    job = IngestionJob(
+        id=uuid4(),
+        tenant_id=knowledge_base_test_data.tenant_id,
+        document_id=knowledge_base_test_data.ready_document_id,
+        job_type=IngestionJobType.REPROCESS,
+        status=IngestionJobStatus.QUEUED,
+        current_stage="queued",
+    )
+    async with AsyncSessionLocal() as session:
+        session.add(job)
+        await session.commit()
+
+    repository = PostgresOutboxRepository(AsyncSessionLocal)
+    assert await repository.backfill_queued(batch_size=10) == 1
+    assert await repository.backfill_queued(batch_size=10) == 0
+
+    async with AsyncSessionLocal() as session:
+        stored = await session.get(IngestionJobOutbox, job.id)
+    assert stored is not None
+    assert stored.payload["event_version"] == "2"
+    assert stored.payload["trace_id"] == recovery_trace_id(job.id)
 
 
 @pytest.mark.asyncio
@@ -1246,9 +1425,15 @@ async def test_document_upload_security_level_persists_and_emits(
     assert default_document is not None and default_document.security_level == 1
     assert level_document is not None and level_document.security_level == 2
 
-    events_by_document = {event["document_id"]: event for _, event in await _ingestion_events()}
-    assert events_by_document[str(default_id)]["security_level"] == "1"
-    assert events_by_document[str(level_id)]["security_level"] == "2"
+    async with AsyncSessionLocal() as session:
+        default_outbox = await session.get(
+            IngestionJobOutbox, UUID(default_response.json()["ingestion_job"]["id"])
+        )
+        level_outbox = await session.get(
+            IngestionJobOutbox, UUID(level_response.json()["ingestion_job"]["id"])
+        )
+    assert default_outbox is not None and default_outbox.payload["security_level"] == "1"
+    assert level_outbox is not None and level_outbox.payload["security_level"] == "2"
 
 
 @pytest.mark.asyncio

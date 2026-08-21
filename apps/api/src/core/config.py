@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     ingestion_stream_name: str = "knowledgeos:ingestion:v1"
     ingestion_stream_max_len: int = Field(default=10_000, ge=1)
+    ingestion_outbox_poll_seconds: float = Field(default=1, gt=0, le=60)
+    ingestion_outbox_compensation_seconds: float = Field(default=60, ge=5, le=3600)
+    ingestion_outbox_batch_size: int = Field(default=50, ge=1, le=500)
+    ingestion_outbox_lease_seconds: float = Field(default=30, gt=0, le=300)
+    ingestion_outbox_publish_timeout_seconds: float = Field(default=5, gt=0, le=120)
+    ingestion_outbox_retry_base_seconds: float = Field(default=1, gt=0, le=300)
+    ingestion_outbox_retry_max_seconds: float = Field(default=60, gt=0, le=3600)
+    ingestion_outbox_republish_seconds: float = Field(default=60, ge=5, le=3600)
     rag_service_base_url: str = "http://localhost:8100"
     rag_internal_service_token: SecretStr | None = None
     rag_service_timeout_seconds: float = Field(default=30, gt=0, le=120)
@@ -69,6 +77,10 @@ class Settings(BaseSettings):
             raise ValueError("AUTH_COOKIE_HTTPONLY must remain true")
         if self.retrieval_default_top_k > self.retrieval_max_top_k:
             raise ValueError("RETRIEVAL_DEFAULT_TOP_K must not exceed RETRIEVAL_MAX_TOP_K")
+        if self.ingestion_outbox_lease_seconds <= self.ingestion_outbox_publish_timeout_seconds:
+            raise ValueError("ingestion outbox lease must exceed publish timeout")
+        if self.ingestion_outbox_retry_base_seconds > self.ingestion_outbox_retry_max_seconds:
+            raise ValueError("ingestion outbox retry base must not exceed retry max")
         return self
 
 

@@ -11,6 +11,7 @@ from modules.document.chunk_models import DocumentChunk
 from modules.document.models import Document
 from modules.identity.models import Department, Role, User, UserRole
 from modules.ingestion.models import IngestionJob
+from modules.ingestion.outbox import IngestionJobOutbox
 from modules.knowledge_base.models import KnowledgeBase, KnowledgeBaseMember
 from modules.tenant.models import Tenant
 
@@ -25,6 +26,7 @@ ALL_MODELS = (
     Document,
     DocumentChunk,
     IngestionJob,
+    IngestionJobOutbox,
     Conversation,
     Message,
     RagRun,
