@@ -96,3 +96,15 @@ def test_payload_is_filter_complete_and_contains_no_storage_or_secret_fields() -
     encoded = str(payload).lower()
     assert "object_key" not in payload and "must-not-appear" not in encoded
     assert "jwt" not in payload and "cookie" not in payload and "minio" not in payload
+
+
+def test_payload_allows_rebuild_to_override_stale_embedding_metadata() -> None:
+    payload = build_payload(
+        document=Document(),
+        chunk=Chunk(),
+        embedding_model_name="BAAI/bge-m3-v2",
+        embedding_model_version="bge-m3-v2",
+    )
+
+    assert payload["embedding_model"] == "BAAI/bge-m3-v2"
+    assert payload["embedding_model_version"] == "bge-m3-v2"

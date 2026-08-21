@@ -131,9 +131,17 @@ class QdrantIndex:
             return
 
 
-def build_payload(*, document: DocumentRecord, chunk: ChunkRecord) -> dict[str, Any]:
+def build_payload(
+    *,
+    document: DocumentRecord,
+    chunk: ChunkRecord,
+    embedding_model_name: str | None = None,
+    embedding_model_version: str | None = None,
+) -> dict[str, Any]:
     """Build flat, filter-first, credential-free Qdrant metadata from authoritative records."""
     metadata = chunk.metadata_json
+    payload_embedding_model = embedding_model_name or document_embedding_name(metadata)
+    payload_embedding_version = embedding_model_version or document_embedding_version(metadata)
     return {
         "tenant_id": str(document.tenant_id),
         "knowledge_base_id": str(document.knowledge_base_id),
@@ -150,8 +158,8 @@ def build_payload(*, document: DocumentRecord, chunk: ChunkRecord) -> dict[str, 
         "page_number": chunk.page_number,
         "content_hash": chunk.content_hash,
         "content": chunk.content,
-        "embedding_model": document_embedding_name(metadata),
-        "embedding_model_version": document_embedding_version(metadata),
+        "embedding_model": payload_embedding_model,
+        "embedding_model_version": payload_embedding_version,
         "parser_version": metadata.get("parser_version", PARSER_VERSION),
         "chunker_version": metadata.get("chunker_version", CHUNKER_VERSION),
         "indexed_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),

@@ -31,6 +31,7 @@ from core.errors import ProcessingError
 from core.logging import configure_logging
 from embedding.bge_m3 import VECTOR_SIZE, BgeM3Embedder
 from indexing.qdrant_index import build_payload
+from indexing.qdrant_lifecycle import QdrantLifecycle
 from repositories.database import ChunkRecord, DocumentRecord, DocumentStatus, make_repository
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,10 @@ async def rebuild_collection(
     context-expansion units stored in PostgreSQL only, never vector-indexed.
     """
     qdrant = client or QdrantClient(url=settings.qdrant_url)
+    if new_collection_name != settings.qdrant_expected_physical_collection_name:
+        raise ProcessingError(
+            "rebuild_failed", "rebuild target does not match configured physical collection"
+        )
     if qdrant.collection_exists(new_collection_name):
         raise ProcessingError("rebuild_failed", f"collection {new_collection_name} already exists")
     await asyncio.to_thread(
@@ -105,7 +110,12 @@ async def rebuild_collection(
                 PointStruct(
                     id=str(chunk.id),
                     vector=vector,
-                    payload=build_payload(document=document, chunk=chunk),
+                    payload=build_payload(
+                        document=document,
+                        chunk=chunk,
+                        embedding_model_name=settings.embedding_model_name,
+                        embedding_model_version=settings.embedding_model_version,
+                    ),
                 )
                 for chunk, vector in zip(chunks, vectors, strict=True)
             ]
@@ -113,10 +123,21 @@ async def rebuild_collection(
                 qdrant.upsert, collection_name=new_collection_name, points=points, wait=True
             )
             total_chunks += len(chunks)
-        actual = qdrant.count(new_collection_name).count
-        if actual != total_chunks:
+        lifecycle = QdrantLifecycle(settings, qdrant)
+        stats = await lifecycle.validate_physical(
+            new_collection_name,
+            expected_version=settings.embedding_model_version,
+            error_code="rebuild_failed",
+        )
+        if stats.total_points != total_chunks:
             raise ProcessingError(
-                "rebuild_failed", f"count mismatch: expected {total_chunks}, got {actual}"
+                "rebuild_failed",
+                f"count mismatch: expected {total_chunks}, got {stats.total_points}",
+            )
+        if stats.version_points != total_chunks:
+            raise ProcessingError(
+                "rebuild_failed",
+                "Qdrant collection payload version count does not match rebuilt chunk count",
             )
         return {"documents": len(documents), "chunks": total_chunks}
     finally:
