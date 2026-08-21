@@ -29,6 +29,9 @@ function getErrorDescription(error: unknown): string {
     : "看板数据暂时不可用，请稍后重新加载。";
 }
 
+const repeatedUnauthorizedDescription =
+  "登录状态已刷新，但质量看板仍然未授权。请重新登录后重试。";
+
 function AccessDeniedPanel() {
   return (
     <div
@@ -92,41 +95,59 @@ export function QualityDashboardWorkspace() {
     const controller = new AbortController();
 
     void (async () => {
-      try {
-        const dashboard = await qualityDashboardApi.fetch(controller.signal);
-        if (active) {
-          setRequestState({
-            status: "ready",
-            requestKey,
-            viewModel: mapQualityDashboardToViewModel(dashboard),
-          });
-        }
-      } catch (error) {
-        if (!active || controller.signal.aborted) {
-          return;
-        }
+      let refreshedSession = false;
 
-        if (isStatus(error, 401)) {
-          try {
-            await refreshSession();
-          } catch (refreshError) {
-            if (active) {
+      while (active && !controller.signal.aborted) {
+        try {
+          const dashboard = await qualityDashboardApi.fetch(controller.signal);
+          if (active) {
+            setRequestState({
+              status: "ready",
+              requestKey,
+              viewModel: mapQualityDashboardToViewModel(dashboard),
+            });
+          }
+          return;
+        } catch (error) {
+          if (!active || controller.signal.aborted) {
+            return;
+          }
+
+          if (isStatus(error, 401)) {
+            if (refreshedSession) {
               setRequestState({
                 status: "error",
                 requestKey,
-                description: getErrorDescription(refreshError),
+                description: repeatedUnauthorizedDescription,
               });
+              return;
             }
+
+            refreshedSession = true;
+            const refreshedAuth = await refreshSession();
+            if (
+              !active ||
+              controller.signal.aborted ||
+              refreshedAuth.status !== "authenticated" ||
+              !refreshedAuth.session?.roles.includes("admin")
+            ) {
+              return;
+            }
+            continue;
           }
+
+          if (isStatus(error, 403)) {
+            setRequestState({ status: "forbidden", requestKey });
+            return;
+          }
+
+          setRequestState({
+            status: "error",
+            requestKey,
+            description: getErrorDescription(error),
+          });
           return;
         }
-
-        if (isStatus(error, 403)) {
-          setRequestState({ status: "forbidden", requestKey });
-          return;
-        }
-
-        setRequestState({ status: "error", requestKey, description: getErrorDescription(error) });
       }
     })();
 

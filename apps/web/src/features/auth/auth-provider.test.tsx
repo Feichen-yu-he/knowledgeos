@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import LoginPage from "@/app/login/page";
@@ -41,6 +41,23 @@ const validSession: AuthSession = {
   roles: ["admin"],
 };
 
+const newerSession: AuthSession = {
+  ...validSession,
+  user: {
+    ...validSession.user,
+    id: "9e3c7929-dba0-44e9-a630-6eb433a24388",
+    email: "new-admin@example.com",
+  },
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 function AuthStateProbe() {
   const { status, session, errorMessage, refreshSession } = useAuth();
 
@@ -51,6 +68,44 @@ function AuthStateProbe() {
       <output data-testid="auth-error">{errorMessage ?? ""}</output>
       <button type="button" onClick={() => void refreshSession()}>
         重新检查
+      </button>
+    </div>
+  );
+}
+
+type AuthControlProbeProps = {
+  onConcurrentRefresh?: (first: Promise<unknown>, second: Promise<unknown>) => void;
+  onRefresh?: (promise: Promise<unknown>) => void;
+};
+
+function AuthControlProbe({ onConcurrentRefresh, onRefresh }: AuthControlProbeProps) {
+  const { status, session, login, logout, refreshSession } = useAuth();
+
+  return (
+    <div>
+      <output data-testid="control-auth-status">{status}</output>
+      <output data-testid="control-auth-email">{session?.user.email ?? ""}</output>
+      <button
+        type="button"
+        onClick={() => {
+          const first = refreshSession();
+          const second = refreshSession();
+          onConcurrentRefresh?.(first, second);
+        }}
+      >
+        并发刷新
+      </button>
+      <button type="button" onClick={() => onRefresh?.(refreshSession())}>
+        开始刷新
+      </button>
+      <button
+        type="button"
+        onClick={() => void login({ email: "new-admin@example.com", password: "secret" })}
+      >
+        执行登录
+      </button>
+      <button type="button" onClick={() => void logout()}>
+        执行退出
       </button>
     </div>
   );
@@ -169,5 +224,121 @@ describe("AuthProvider initial session state machine", () => {
 
     await waitFor(() => expect(screen.getByTestId("auth-status").textContent).toBe("unauthenticated"));
     expect(testDoubles.getCurrentUser.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("AuthProvider refresh coordination", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("returns one shared in-flight request to concurrent refresh callers", async () => {
+    const refreshRequest = deferred<AuthSession>();
+    const capturedPromises: Promise<unknown>[] = [];
+    testDoubles.getCurrentUser
+      .mockResolvedValueOnce(validSession)
+      .mockReturnValue(refreshRequest.promise);
+
+    render(
+      <AuthProvider>
+        <AuthControlProbe
+          onConcurrentRefresh={(first, second) => capturedPromises.push(first, second)}
+        />
+      </AuthProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("control-auth-status").textContent).toBe("authenticated");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "并发刷新" }));
+
+    await waitFor(() => expect(testDoubles.getCurrentUser).toHaveBeenCalledTimes(2));
+    expect(capturedPromises).toHaveLength(2);
+    expect(capturedPromises[0]).toBe(capturedPromises[1]);
+
+    let results: unknown[] = [];
+    await act(async () => {
+      refreshRequest.resolve(validSession);
+      results = await Promise.all(capturedPromises);
+    });
+
+    expect(results).toMatchObject([
+      { status: "authenticated", session: validSession },
+      { status: "authenticated", session: validSession },
+    ]);
+  });
+
+  it("does not let an older refresh overwrite a later logout", async () => {
+    const refreshRequest = deferred<AuthSession>();
+    let refreshPromise: Promise<unknown> | undefined;
+    testDoubles.getCurrentUser
+      .mockResolvedValueOnce(validSession)
+      .mockReturnValueOnce(refreshRequest.promise);
+    testDoubles.logout.mockResolvedValue(undefined);
+
+    render(
+      <AuthProvider>
+        <AuthControlProbe onRefresh={(promise) => (refreshPromise = promise)} />
+      </AuthProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("control-auth-status").textContent).toBe("authenticated");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "开始刷新" }));
+    await waitFor(() => expect(testDoubles.getCurrentUser).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "执行退出" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("control-auth-status").textContent).toBe("unauthenticated");
+    });
+
+    await act(async () => {
+      refreshRequest.resolve(validSession);
+      await refreshPromise!;
+    });
+
+    expect(screen.getByTestId("control-auth-status").textContent).toBe("unauthenticated");
+    expect(screen.getByTestId("control-auth-email").textContent).toBe("");
+  });
+
+  it("does not let an older refresh overwrite a later login", async () => {
+    const refreshRequest = deferred<AuthSession>();
+    let refreshPromise: Promise<unknown> | undefined;
+    testDoubles.getCurrentUser
+      .mockRejectedValueOnce(new ApiError("Authentication required", 401))
+      .mockReturnValueOnce(refreshRequest.promise);
+    testDoubles.login.mockResolvedValue(newerSession);
+
+    render(
+      <AuthProvider>
+        <AuthControlProbe onRefresh={(promise) => (refreshPromise = promise)} />
+      </AuthProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("control-auth-status").textContent).toBe("unauthenticated");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "开始刷新" }));
+    await waitFor(() => expect(testDoubles.getCurrentUser).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "执行登录" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("control-auth-email").textContent).toBe(
+        "new-admin@example.com",
+      );
+    });
+
+    await act(async () => {
+      refreshRequest.resolve(validSession);
+      await refreshPromise!;
+    });
+
+    expect(screen.getByTestId("control-auth-status").textContent).toBe("authenticated");
+    expect(screen.getByTestId("control-auth-email").textContent).toBe(
+      "new-admin@example.com",
+    );
   });
 });

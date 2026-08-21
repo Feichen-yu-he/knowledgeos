@@ -47,7 +47,11 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  refreshSessionMock.mockResolvedValue(undefined);
+  refreshSessionMock.mockResolvedValue({
+    status: "unauthenticated",
+    session: null,
+    errorMessage: null,
+  });
   useAuthMock.mockReturnValue({ session: adminSession, refreshSession: refreshSessionMock });
   dashboardFetchMock.mockResolvedValue(fastApiQualityDashboardResponse);
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 
 import { AuthLoadingScreen } from "./auth-loading-screen";
@@ -17,7 +17,7 @@ export type AuthGateProps = {
  */
 export function AuthGate({ children }: AuthGateProps) {
   const router = useRouter();
-  const { status, errorMessage, refreshSession, sessionRevision } = useAuth();
+  const { status, errorMessage, refreshSession } = useAuth();
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -26,7 +26,7 @@ export function AuthGate({ children }: AuthGateProps) {
   }, [router, status]);
 
   if (status === "authenticated") {
-    return <Fragment key={sessionRevision}>{children}</Fragment>;
+    return children;
   }
 
   if (status === "error") {
