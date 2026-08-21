@@ -16,6 +16,35 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _invalid_active_job_index_exists() -> bool:
+    if op.get_context().as_sql:
+        return False
+    result = op.get_bind().execute(
+        sa.text(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class AS index_relation
+                JOIN pg_catalog.pg_namespace AS index_namespace
+                  ON index_namespace.oid = index_relation.relnamespace
+                JOIN pg_catalog.pg_index AS index_metadata
+                  ON index_metadata.indexrelid = index_relation.oid
+                JOIN pg_catalog.pg_class AS indexed_table
+                  ON indexed_table.oid = index_metadata.indrelid
+                JOIN pg_catalog.pg_namespace AS table_namespace
+                  ON table_namespace.oid = indexed_table.relnamespace
+                WHERE index_namespace.nspname = current_schema()
+                  AND table_namespace.nspname = current_schema()
+                  AND index_relation.relname = 'uq_ingestion_jobs_active_document'
+                  AND indexed_table.relname = 'ingestion_jobs'
+                  AND NOT index_metadata.indisvalid
+            )
+            """
+        )
+    )
+    return bool(result.scalar_one())
+
+
 def upgrade() -> None:
     op.execute(
         sa.text(
@@ -44,6 +73,16 @@ def upgrade() -> None:
             """
         )
     )
+
+    if _invalid_active_job_index_exists():
+        with op.get_context().autocommit_block():
+            op.execute(
+                sa.text(
+                    """
+                    DROP INDEX CONCURRENTLY IF EXISTS uq_ingestion_jobs_active_document;
+                    """
+                )
+            )
 
     with op.get_context().autocommit_block():
         op.execute(

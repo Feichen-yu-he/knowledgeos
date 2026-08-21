@@ -42,9 +42,11 @@ def _normalize_sql(statement: object) -> str:
 
 
 class _RecordingMigrationContext:
-    def __init__(self) -> None:
+    def __init__(self, *, as_sql: bool = False) -> None:
+        self.as_sql = as_sql
         self.in_autocommit_block = False
         self.autocommit_entries = 0
+        self.catalog_queries: list[str] = []
 
     @contextmanager
     def autocommit_block(self) -> Iterator[None]:
@@ -57,12 +59,23 @@ class _RecordingMigrationContext:
             self.in_autocommit_block = False
 
 
+class _ScalarResult:
+    def __init__(self, value: bool) -> None:
+        self.value = value
+
+    def scalar_one(self) -> bool:
+        return self.value
+
+
 def _run_active_job_migration(
     monkeypatch,
     operation: str,
+    *,
+    invalid_index_exists: bool = False,
+    offline_mode: bool = False,
 ) -> tuple[ModuleType, _RecordingMigrationContext, list[tuple[str, bool]]]:
     migration = _load_migration(ACTIVE_JOB_MIGRATION_PATH, "active_job_unique_migration")
-    context = _RecordingMigrationContext()
+    context = _RecordingMigrationContext(as_sql=offline_mode)
     statements: list[tuple[str, bool]] = []
     monkeypatch.setattr(migration.op, "get_context", lambda: context)
     monkeypatch.setattr(
@@ -71,6 +84,20 @@ def _run_active_job_migration(
         lambda statement: statements.append(
             (_normalize_sql(statement), context.in_autocommit_block)
         ),
+    )
+    monkeypatch.setattr(
+        migration.op,
+        "get_bind",
+        lambda: type(
+            "RecordingBind",
+            (),
+            {
+                "execute": lambda _, statement: (
+                    context.catalog_queries.append(_normalize_sql(statement)),
+                    _ScalarResult(invalid_index_exists),
+                )[1]
+            },
+        )(),
     )
     getattr(migration, operation)()
     return migration, context, statements
@@ -280,6 +307,59 @@ def test_ingestion_job_orm_index_matches_the_migration_definition(monkeypatch) -
     create_index = statements[-1][0]
     assert f"create unique index concurrently {index.name}" in create_index
     assert f"on ingestion_jobs ({', '.join(orm_columns)}) where {orm_predicate}" in create_index
+
+
+def test_active_job_unique_migration_recovers_an_invalid_concurrent_build(
+    monkeypatch,
+) -> None:
+    _, context, statements = _run_active_job_migration(
+        monkeypatch,
+        "upgrade",
+        invalid_index_exists=True,
+    )
+
+    assert context.autocommit_entries == 2
+    assert len(context.catalog_queries) == 1
+    catalog_query = context.catalog_queries[0]
+    for required in (
+        "from pg_catalog.pg_class as index_relation",
+        "join pg_catalog.pg_index as index_metadata",
+        "index_relation.relname = 'uq_ingestion_jobs_active_document'",
+        "indexed_table.relname = 'ingestion_jobs'",
+        "not index_metadata.indisvalid",
+    ):
+        assert required in catalog_query
+    assert statements[-2:] == [
+        (
+            "drop index concurrently if exists uq_ingestion_jobs_active_document;",
+            True,
+        ),
+        (
+            "create unique index concurrently uq_ingestion_jobs_active_document "
+            "on ingestion_jobs (tenant_id, document_id) "
+            "where status in ('queued'::ingestion_job_status, "
+            "'running'::ingestion_job_status);",
+            True,
+        ),
+    ]
+
+
+def test_active_job_unique_migration_offline_mode_skips_catalog_queries(
+    monkeypatch,
+) -> None:
+    _, context, statements = _run_active_job_migration(
+        monkeypatch,
+        "upgrade",
+        invalid_index_exists=True,
+        offline_mode=True,
+    )
+
+    assert context.catalog_queries == []
+    assert context.autocommit_entries == 1
+    assert len(statements) == 2
+    assert statements[-1][0].startswith(
+        "create unique index concurrently uq_ingestion_jobs_active_document"
+    )
 
 
 def test_active_job_unique_migration_downgrade_is_concurrent_and_symmetric(
