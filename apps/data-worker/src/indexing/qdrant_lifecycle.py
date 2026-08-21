@@ -29,14 +29,14 @@ T = TypeVar("T")
 async def _await_shielded_task(
     task: asyncio.Task[T],
     cancellation: asyncio.CancelledError | None = None,
-) -> tuple[T, asyncio.CancelledError | None]:
-    """Wait for a task to finish while retaining, but not acting on, cancellation."""
+) -> tuple[T | None, asyncio.CancelledError | None]:
+    """Retain cancellation and return ``None`` when the child itself is cancelled."""
     while True:
         try:
             return await asyncio.shield(task), cancellation
         except asyncio.CancelledError as error:
             if task.cancelled():
-                raise
+                return None, cancellation or error
             cancellation = cancellation or error
 
 
@@ -50,6 +50,11 @@ class CatalogState:
 class CollectionStats:
     total_points: int
     version_points: int | None
+
+
+@dataclass(frozen=True)
+class _AliasUpdateResult:
+    error: Exception | None
 
 
 class QdrantLifecycle:
@@ -275,7 +280,7 @@ class QdrantLifecycle:
         if source_collection == target_collection:
             return
 
-        async def submit_update() -> Exception | None:
+        async def submit_update() -> _AliasUpdateResult:
             try:
                 await asyncio.to_thread(
                     self.client.update_collection_aliases,
@@ -290,11 +295,12 @@ class QdrantLifecycle:
                     ],
                 )
             except Exception as error:
-                return error
-            return None
+                return _AliasUpdateResult(error=error)
+            return _AliasUpdateResult(error=None)
 
         update_task = asyncio.create_task(submit_update())
-        update_error, cancellation = await _await_shielded_task(update_task)
+        update_result, cancellation = await _await_shielded_task(update_task)
+        update_error = update_result.error if update_result is not None else None
 
         async def read_switch_catalog() -> tuple[CatalogState | None, ProcessingError | None]:
             try:
@@ -303,9 +309,11 @@ class QdrantLifecycle:
                 return None, error
 
         readback_task = asyncio.create_task(read_switch_catalog())
-        (readback, readback_error), cancellation = await _await_shielded_task(
-            readback_task, cancellation
-        )
+        readback_result, cancellation = await _await_shielded_task(readback_task, cancellation)
+        if readback_result is None:
+            readback, readback_error = None, None
+        else:
+            readback, readback_error = readback_result
 
         confirmation_error: ProcessingError | None = None
         confirmation_cause: BaseException | None = None
@@ -322,6 +330,9 @@ class QdrantLifecycle:
 
         if cancellation is not None:
             if confirmation_error is not None:
+                if confirmation_cause is not None:
+                    confirmation_error.__cause__ = confirmation_cause
+                    confirmation_error.__suppress_context__ = True
                 raise cancellation from confirmation_error
             raise cancellation
         if confirmation_error is not None:

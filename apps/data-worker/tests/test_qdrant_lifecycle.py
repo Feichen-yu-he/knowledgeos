@@ -33,7 +33,10 @@ class FakeQdrantClient:
         self.alias_readback_target: str | None = None
         self.alias_update_error_before_mutation: Exception | None = None
         self.alias_update_error_after_mutation: Exception | None = None
+        self.alias_update_cancel_before_mutation = False
+        self.alias_update_cancel_after_mutation = False
         self.alias_readback_error: Exception | None = None
+        self.alias_readback_cancel = False
         self.alias_operations: list[list[object]] = []
         self.block_alias_update = False
         self.alias_update_started = threading.Event()
@@ -48,6 +51,8 @@ class FakeQdrantClient:
             raise self.aliases_error
         if self.alias_operations and self.alias_readback_error is not None:
             raise self.alias_readback_error
+        if self.alias_operations and self.alias_readback_cancel:
+            raise asyncio.CancelledError
         if self.alias_operations and self.block_alias_readback:
             self.alias_readback_started.set()
             if not self.alias_readback_release.wait(timeout=5):
@@ -115,6 +120,8 @@ class FakeQdrantClient:
                 raise TimeoutError("test did not release Alias update")
         if self.alias_update_error_before_mutation is not None:
             raise self.alias_update_error_before_mutation
+        if self.alias_update_cancel_before_mutation:
+            raise asyncio.CancelledError
         for operation in change_aliases_operations:
             if isinstance(operation, DeleteAliasOperation):
                 self.aliases.pop(operation.delete_alias.alias_name, None)
@@ -125,6 +132,8 @@ class FakeQdrantClient:
                 )
         if self.alias_update_error_after_mutation is not None:
             raise self.alias_update_error_after_mutation
+        if self.alias_update_cancel_after_mutation:
+            raise asyncio.CancelledError
 
 
 def collection_info(params: VectorParams) -> object:
@@ -716,3 +725,123 @@ async def test_cancellation_waits_for_alias_update_and_readback_before_propagati
     assert len(client.alias_operations) == 1
     assert client.events.count("get_aliases") == 2
     assert client.events.count("get_collections") == 2
+
+
+@pytest.mark.asyncio
+async def test_client_cancellation_before_mutation_reads_back_then_propagates() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.alias_update_cancel_before_mutation = True
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    confirmation_error = raised.value.__cause__
+    assert isinstance(confirmation_error, ProcessingError)
+    assert_processing_failure(
+        confirmation_error,
+        "rebuild_failed",
+        "Qdrant Alias switch could not be confirmed",
+    )
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+    assert len(client.alias_operations) == 1
+    assert client.events.count("get_aliases") == 2
+    assert client.events.count("get_collections") == 2
+
+
+@pytest.mark.asyncio
+async def test_client_cancellation_after_mutation_reads_back_then_propagates() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.alias_update_cancel_after_mutation = True
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert raised.value.__cause__ is None
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v2"}
+    assert len(client.alias_operations) == 1
+    assert client.events.count("get_aliases") == 2
+    assert client.events.count("get_collections") == 2
+
+
+@pytest.mark.asyncio
+async def test_self_cancelled_readback_propagates_after_safe_confirmation_failure() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.alias_readback_cancel = True
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    confirmation_error = raised.value.__cause__
+    assert isinstance(confirmation_error, ProcessingError)
+    assert_processing_failure(
+        confirmation_error,
+        "rebuild_failed",
+        "Qdrant Alias switch could not be confirmed",
+    )
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v2"}
+    assert client.events.count("get_aliases") == 2
+
+
+@pytest.mark.asyncio
+async def test_outer_cancellation_retains_update_failure_cause_after_readback() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.block_alias_update = True
+    update_error = TimeoutError("update outcome unknown")
+    client.alias_update_error_before_mutation = update_error
+    switch_task = asyncio.create_task(
+        QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+    )
+
+    assert await asyncio.to_thread(client.alias_update_started.wait, 5)
+    switch_task.cancel()
+    await asyncio.sleep(0)
+    client.alias_update_release.set()
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await switch_task
+
+    confirmation_error = raised.value.__cause__
+    assert isinstance(confirmation_error, ProcessingError)
+    assert_processing_failure(
+        confirmation_error,
+        "rebuild_failed",
+        "Qdrant Alias switch could not be confirmed",
+    )
+    assert confirmation_error.__cause__ is update_error
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+    assert client.events.count("get_aliases") == 2
+
+
+@pytest.mark.asyncio
+async def test_outer_cancellation_retains_readback_failure_cause() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.block_alias_update = True
+    readback_error = ConnectionError("catalog unavailable")
+    client.alias_readback_error = readback_error
+    switch_task = asyncio.create_task(
+        QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+    )
+
+    assert await asyncio.to_thread(client.alias_update_started.wait, 5)
+    switch_task.cancel()
+    await asyncio.sleep(0)
+    client.alias_update_release.set()
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await switch_task
+
+    confirmation_error = raised.value.__cause__
+    assert isinstance(confirmation_error, ProcessingError)
+    assert_processing_failure(
+        confirmation_error,
+        "rebuild_failed",
+        "Qdrant Alias switch could not be confirmed",
+    )
+    assert confirmation_error.__cause__ is readback_error
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v2"}
+    assert client.events.count("get_aliases") == 2
