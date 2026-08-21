@@ -155,6 +155,8 @@ def main() -> None:
         )
         print(f"rebuild complete: documents={result['documents']} chunks={result['chunks']}")
     elif args.switch_alias:
+        if args.switch_alias != settings.qdrant_collection_name:
+            parser.error("--switch-alias must equal configured Qdrant Alias")
         if not args.to:
             parser.error("--switch-alias requires --to")
         asyncio.run(switch_alias(settings, target_collection=args.to, client=client))

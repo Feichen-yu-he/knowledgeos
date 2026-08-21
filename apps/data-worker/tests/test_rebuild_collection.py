@@ -1,3 +1,4 @@
+import sys
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+import rebuild_collection as rebuild_module
 from core.config import Settings
 from core.errors import ProcessingError
 from rebuild_collection import rebuild_collection, switch_alias
@@ -105,6 +107,44 @@ class FakeClient:
             elif isinstance(operation, CreateAliasOperation):
                 create = operation.create_alias
                 self.aliases[create.alias_name] = create.collection_name
+
+
+def test_cli_rejects_alias_other_than_configured_name_without_switching(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    switch_calls: list[str] = []
+
+    async def record_switch(
+        settings: Settings,
+        *,
+        target_collection: str,
+        client: object,
+    ) -> None:
+        switch_calls.append(target_collection)
+
+    monkeypatch.setattr(rebuild_module, "configure_logging", lambda: None)
+    monkeypatch.setattr(rebuild_module, "get_settings", Settings)
+    monkeypatch.setattr(rebuild_module, "QdrantClient", lambda **_: object())
+    monkeypatch.setattr(rebuild_module, "switch_alias", record_switch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rebuild_collection.py",
+            "--switch-alias",
+            "knowledgeos-other-current",
+            "--to",
+            "knowledgeos-bge-m3-v1",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        rebuild_module.main()
+
+    assert raised.value.code == 2
+    assert "must equal configured Qdrant Alias" in capsys.readouterr().err
+    assert switch_calls == []
 
 
 async def test_rollback_v2_to_v1_uses_restored_v1_settings() -> None:

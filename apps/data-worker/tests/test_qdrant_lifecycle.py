@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +35,12 @@ class FakeQdrantClient:
         self.alias_update_error_after_mutation: Exception | None = None
         self.alias_readback_error: Exception | None = None
         self.alias_operations: list[list[object]] = []
+        self.block_alias_update = False
+        self.alias_update_started = threading.Event()
+        self.alias_update_release = threading.Event()
+        self.block_alias_readback = False
+        self.alias_readback_started = threading.Event()
+        self.alias_readback_release = threading.Event()
 
     def get_aliases(self) -> object:
         self.events.append("get_aliases")
@@ -40,6 +48,10 @@ class FakeQdrantClient:
             raise self.aliases_error
         if self.alias_operations and self.alias_readback_error is not None:
             raise self.alias_readback_error
+        if self.alias_operations and self.block_alias_readback:
+            self.alias_readback_started.set()
+            if not self.alias_readback_release.wait(timeout=5):
+                raise TimeoutError("test did not release Alias readback")
         return SimpleNamespace(
             aliases=[
                 SimpleNamespace(alias_name=alias, collection_name=collection)
@@ -97,6 +109,10 @@ class FakeQdrantClient:
     def update_collection_aliases(self, change_aliases_operations: list[object]) -> None:
         self.events.append("update_collection_aliases")
         self.alias_operations.append(change_aliases_operations)
+        if self.block_alias_update:
+            self.alias_update_started.set()
+            if not self.alias_update_release.wait(timeout=5):
+                raise TimeoutError("test did not release Alias update")
         if self.alias_update_error_before_mutation is not None:
             raise self.alias_update_error_before_mutation
         for operation in change_aliases_operations:
@@ -653,3 +669,50 @@ async def test_switch_readback_failure_fails_closed_and_chains_transport_error()
         raised.value, "rebuild_failed", "Qdrant Alias switch could not be confirmed"
     )
     assert raised.value.__cause__ is readback_error
+
+
+@pytest.mark.asyncio
+async def test_update_and_readback_failures_chain_readback_transport_error() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    update_error = TimeoutError("update outcome unknown")
+    readback_error = ConnectionError("catalog unavailable")
+    client.alias_update_error_before_mutation = update_error
+    client.alias_readback_error = readback_error
+
+    with pytest.raises(ProcessingError) as raised:
+        await QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+
+    assert_processing_failure(
+        raised.value, "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+    )
+    assert raised.value.__cause__ is readback_error
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v1"}
+
+
+@pytest.mark.asyncio
+async def test_cancellation_waits_for_alias_update_and_readback_before_propagating() -> None:
+    client = FakeQdrantClient()
+    add_switch_collections(client)
+    client.block_alias_update = True
+    client.block_alias_readback = True
+    switch_task = asyncio.create_task(
+        QdrantLifecycle(v2_settings(), client).switch_alias("knowledgeos-bge-m3-v2")
+    )
+
+    assert await asyncio.to_thread(client.alias_update_started.wait, 5)
+    switch_task.cancel()
+    await asyncio.sleep(0)
+    client.alias_update_release.set()
+    assert await asyncio.to_thread(client.alias_readback_started.wait, 5)
+    switch_task.cancel()
+    await asyncio.sleep(0)
+    client.alias_readback_release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await switch_task
+
+    assert client.aliases == {"knowledgeos-bge-m3-current": "knowledgeos-bge-m3-v2"}
+    assert len(client.alias_operations) == 1
+    assert client.events.count("get_aliases") == 2
+    assert client.events.count("get_collections") == 2

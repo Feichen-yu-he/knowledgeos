@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from typing import TypeVar
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -21,6 +22,22 @@ from qdrant_client.models import (
 from core.config import Settings
 from core.errors import ProcessingError
 from embedding.bge_m3 import VECTOR_SIZE
+
+T = TypeVar("T")
+
+
+async def _await_shielded_task(
+    task: asyncio.Task[T],
+    cancellation: asyncio.CancelledError | None = None,
+) -> tuple[T, asyncio.CancelledError | None]:
+    """Wait for a task to finish while retaining, but not acting on, cancellation."""
+    while True:
+        try:
+            return await asyncio.shield(task), cancellation
+        except asyncio.CancelledError as error:
+            if task.cancelled():
+                raise
+            cancellation = cancellation or error
 
 
 @dataclass(frozen=True)
@@ -258,36 +275,56 @@ class QdrantLifecycle:
         if source_collection == target_collection:
             return
 
-        update_error: Exception | None = None
-        try:
-            await asyncio.to_thread(
-                self.client.update_collection_aliases,
-                change_aliases_operations=[
-                    DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias_name)),
-                    CreateAliasOperation(
-                        create_alias=CreateAlias(
-                            alias_name=alias_name,
-                            collection_name=target_collection,
-                        )
-                    ),
-                ],
-            )
-        except Exception as error:
-            update_error = error
+        async def submit_update() -> Exception | None:
+            try:
+                await asyncio.to_thread(
+                    self.client.update_collection_aliases,
+                    change_aliases_operations=[
+                        DeleteAliasOperation(delete_alias=DeleteAlias(alias_name=alias_name)),
+                        CreateAliasOperation(
+                            create_alias=CreateAlias(
+                                alias_name=alias_name,
+                                collection_name=target_collection,
+                            )
+                        ),
+                    ],
+                )
+            except Exception as error:
+                return error
+            return None
 
-        try:
-            readback = await self.read_catalog(error_code="rebuild_failed")
-        except ProcessingError as readback_error:
-            transport_error = update_error or readback_error.__cause__ or readback_error
-            raise ProcessingError(
-                "rebuild_failed", "Qdrant Alias switch could not be confirmed"
-            ) from transport_error
+        update_task = asyncio.create_task(submit_update())
+        update_error, cancellation = await _await_shielded_task(update_task)
 
-        if readback.alias_target == target_collection:
-            return
-        confirmation_error = ProcessingError(
-            "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+        async def read_switch_catalog() -> tuple[CatalogState | None, ProcessingError | None]:
+            try:
+                return await self.read_catalog(error_code="rebuild_failed"), None
+            except ProcessingError as error:
+                return None, error
+
+        readback_task = asyncio.create_task(read_switch_catalog())
+        (readback, readback_error), cancellation = await _await_shielded_task(
+            readback_task, cancellation
         )
-        if update_error is not None:
-            raise confirmation_error from update_error
-        raise confirmation_error
+
+        confirmation_error: ProcessingError | None = None
+        confirmation_cause: BaseException | None = None
+        if readback_error is not None:
+            confirmation_error = ProcessingError(
+                "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+            )
+            confirmation_cause = readback_error.__cause__ or readback_error
+        elif readback is None or readback.alias_target != target_collection:
+            confirmation_error = ProcessingError(
+                "rebuild_failed", "Qdrant Alias switch could not be confirmed"
+            )
+            confirmation_cause = update_error
+
+        if cancellation is not None:
+            if confirmation_error is not None:
+                raise cancellation from confirmation_error
+            raise cancellation
+        if confirmation_error is not None:
+            if confirmation_cause is not None:
+                raise confirmation_error from confirmation_cause
+            raise confirmation_error
