@@ -1,7 +1,9 @@
 # KnowledgeOS Sprint 3（第四阶段）协作状态
 
-> 本文件是 Sprint 3 多窗口协作的唯一权威状态文件，**仅主控窗口可修改**。
-> 基线：2026-08-17（基线 commit `c3761e2`）。Sprint 1/2 协作状态见 `docs/协作状态.md`、`docs/协作状态-Sprint2.md`。
+> [!WARNING]
+> 本文件是 Sprint 3 历史协作快照，属于**非权威文档**。
+> 当前状态、合并边界、环境验证与唯一未完成清单以 [PROJECT_STATUS.md](./PROJECT_STATUS.md) 为准。
+> 快照基线起点：2026-08-17，commit `c3761e2`；Sprint 1/2 历史快照见 [协作状态.md](./协作状态.md)、[协作状态-Sprint2.md](./协作状态-Sprint2.md)。
 > 阶段定位：RAG Engine 深化——补齐 Query 理解与优化 + 答案可信度控制。
 
 ## 1. 契约与迁移基线
@@ -48,4 +50,6 @@
 | 日期 | 工件/事件 | 说明 | 窗口 | 状态 |
 | --- | --- | --- | --- | --- |
 | 2026-08-17 | Sprint 3 基线 | 技术方案 `c3761e2` | 主控 | 完成 |
-| — | P0-1..P0-3 Query 理解 | query_understanding 节点 | A | 待开工 |
+| 2026-08-18 | P0-1..P0-3 Query 理解 | `query_understanding` 节点，commit `398061be115518a2f470c2699de0a05f881c6492` | A | 已合并到 main |
+| — | P1-1/P1-2 可信度深化 | 置信度分级 + 条件化回答 | A | 未实施 |
+| — | P2-1/P2-2 可信度控制强化 | Claim-Evidence Validation + 人工审核路径 | A/B | 未实施 |
