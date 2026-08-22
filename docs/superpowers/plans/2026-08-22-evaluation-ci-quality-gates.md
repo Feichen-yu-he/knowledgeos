@@ -73,7 +73,8 @@ class JsonlTests(unittest.TestCase):
 
 - [ ] **Step 2: Run the focused RED suite**
 
-Run: `python3 -m unittest scripts.tests.test_evaluation_git_state scripts.tests.test_evaluation_jsonl -v`  
+Run: `python3 -m unittest scripts.tests.test_evaluation_git_state scripts.tests.test_evaluation_jsonl -v`
+
 Expected: import failures for missing `scripts.evaluation` modules.
 
 - [ ] **Step 3: Implement exact dataclasses and fail-closed helpers**
@@ -174,7 +175,8 @@ Use the fixed synthetic organization `华东示例制造有限公司`, policy co
 
 - [ ] **Step 2: Run the fixture RED test**
 
-Run: `PYTHONPATH=apps/data-worker/src uv run --project apps/data-worker python -m pytest scripts/tests/test_sprint2_validator.py::Sprint2FixtureGenerationTests -q`  
+Run: `PYTHONPATH=apps/data-worker/src uv run --project apps/data-worker python -m pytest scripts/tests/test_sprint2_validator.py::Sprint2FixtureGenerationTests -q`
+
 Expected: failure because the generator and fixtures do not exist.
 
 - [ ] **Step 3: Implement byte-stable fixture generation**
@@ -241,7 +243,8 @@ Assert rejection of more than two history turns, history roles outside `user|ass
 
 - [ ] **Step 2: Run focused RED**
 
-Run: `python3 -m unittest scripts.tests.test_sprint3_validator -v`  
+Run: `python3 -m unittest scripts.tests.test_sprint3_validator -v`
+
 Expected: failures for missing final asset files and incomplete distribution.
 
 - [ ] **Step 3: Add the exact 48-case matrix**
@@ -304,7 +307,8 @@ Before creating any Task 4 file, capture the untouched Task 3 head with `ASSET_F
 
 - [ ] **Step 2: Run focused RED**
 
-Run: `python3 -m unittest scripts.tests.test_evaluation_manifest -v`  
+Run: `python3 -m unittest scripts.tests.test_evaluation_manifest -v`
+
 Expected: generator import failure and missing repository manifest.
 
 - [ ] **Step 3: Implement the generator and create the real manifest**
@@ -451,7 +455,8 @@ Tests assert manifest drift exits `2`, `--requested-commit` mismatch exits `2`, 
 
 - [ ] **Step 3: Run focused RED**
 
-Run: `PYTHONPATH=apps/data-worker/src:scripts uv run --project apps/data-worker pytest apps/data-worker/tests/evaluation -q`  
+Run: `PYTHONPATH=apps/data-worker/src:scripts uv run --project apps/data-worker pytest apps/data-worker/tests/evaluation -q`
+
 Expected: missing adapter/runner failures.
 
 - [ ] **Step 4: Implement the adapter with real production calls**
@@ -507,7 +512,8 @@ Install a test socket guard before provider construction. Assert one outbound at
 
 - [ ] **Step 4: Run focused RED**
 
-Run: `PYTHONPATH=apps/rag-service/src:scripts uv run --project apps/rag-service pytest apps/rag-service/tests/evaluation -q`  
+Run: `PYTHONPATH=apps/rag-service/src:scripts uv run --project apps/rag-service pytest apps/rag-service/tests/evaluation -q`
+
 Expected: missing adapter/fake/runner failures.
 
 - [ ] **Step 5: Implement fixed fakes and adapter**
