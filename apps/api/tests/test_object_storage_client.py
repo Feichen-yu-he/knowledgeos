@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import traceback
 
 import pytest
 from botocore.exceptions import ClientError
@@ -179,6 +180,27 @@ async def test_provider_errors_are_safe_and_do_not_expose_raw_error_text() -> No
     assert "secret.example" not in str(error.value)
     assert "AKIA-secret" not in str(error.value)
     assert "response body" not in str(error.value)
+    formatted_traceback = "".join(
+        traceback.format_exception(type(error.value), error.value, error.value.__traceback__)
+    )
+    assert "secret.example" not in formatted_traceback
+    assert "AKIA-secret" not in formatted_traceback
+    assert "response body" not in formatted_traceback
+
+
+@pytest.mark.asyncio
+async def test_zero_byte_write_with_missing_content_length_is_not_verified() -> None:
+    fake = RecordingBotoClient()
+    fake.head_response = {"ETag": '"empty"', "Metadata": {"KnowledgeOS-SHA256": CHECKSUM}}
+    storage = _storage(fake)
+
+    with pytest.raises(ObjectStorageError, match="Unable to read document object"):
+        await storage.put_bytes_if_absent(
+            key=KEY,
+            content=b"",
+            content_type="text/plain",
+            checksum_sha256=CHECKSUM,
+        )
 
 
 class BlockingPutClient(RecordingBotoClient):

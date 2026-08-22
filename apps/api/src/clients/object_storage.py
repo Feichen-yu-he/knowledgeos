@@ -101,10 +101,10 @@ class ObjectStorageClient:
                     )
                 except ClientError as error:
                     if not self._is_conditional_conflict(error):
-                        raise ObjectStorageError("Unable to upload document object") from error
+                        raise ObjectStorageError("Unable to upload document object") from None
                     conditional_conflict = True
-                except BotoCoreError as error:
-                    raise ObjectStorageError("Unable to upload document object") from error
+                except BotoCoreError:
+                    raise ObjectStorageError("Unable to upload document object") from None
 
                 stored = await self.stat_object(key=key)
                 if stored is None:
@@ -120,8 +120,8 @@ class ObjectStorageClient:
                         "Document object already exists with different content"
                     )
                 return stored
-        except TimeoutError as error:
-            raise ObjectStorageError("Unable to upload document object") from error
+        except TimeoutError:
+            raise ObjectStorageError("Unable to upload document object") from None
 
     async def stat_object(self, *, key: str) -> StoredObject | None:
         """Read object identity, returning None only when the provider confirms a 404."""
@@ -133,11 +133,19 @@ class ObjectStorageClient:
         except ClientError as error:
             if self._status_code(error) == 404:
                 return None
-            raise ObjectStorageError("Unable to read document object") from error
-        except BotoCoreError as error:
-            raise ObjectStorageError("Unable to read document object") from error
-        except TimeoutError as error:
-            raise ObjectStorageError("Unable to read document object") from error
+            raise ObjectStorageError("Unable to read document object") from None
+        except BotoCoreError:
+            raise ObjectStorageError("Unable to read document object") from None
+        except TimeoutError:
+            raise ObjectStorageError("Unable to read document object") from None
+
+        content_length = response.get("ContentLength")
+        if (
+            isinstance(content_length, bool)
+            or not isinstance(content_length, int)
+            or content_length < 0
+        ):
+            raise ObjectStorageError("Unable to read document object") from None
 
         metadata = {
             str(name).lower(): str(value)
@@ -146,7 +154,7 @@ class ObjectStorageClient:
         etag = response.get("ETag")
         normalized_etag = str(etag).strip().strip('"') if etag is not None else None
         return StoredObject(
-            content_length=int(response.get("ContentLength", 0)),
+            content_length=content_length,
             etag=normalized_etag,
             checksum_sha256=metadata.get(OBJECT_CHECKSUM_METADATA_KEY),
         )
@@ -156,10 +164,10 @@ class ObjectStorageClient:
         try:
             async with asyncio.timeout(self._timeout_seconds()):
                 await asyncio.to_thread(self._client.delete_object, Bucket=self.bucket, Key=key)
-        except (BotoCoreError, ClientError) as error:
-            raise ObjectStorageError("Unable to delete document object") from error
-        except TimeoutError as error:
-            raise ObjectStorageError("Unable to delete document object") from error
+        except (BotoCoreError, ClientError):
+            raise ObjectStorageError("Unable to delete document object") from None
+        except TimeoutError:
+            raise ObjectStorageError("Unable to delete document object") from None
 
     async def object_exists(self, *, key: str) -> bool:
         """Return whether a key exists; mainly useful for integration verification."""
