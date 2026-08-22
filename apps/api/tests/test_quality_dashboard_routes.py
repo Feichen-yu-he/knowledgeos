@@ -38,8 +38,8 @@ async def dashboard_test_data(isolated_database_url: str) -> DashboardTestData:
     try:
         async with AsyncSessionLocal() as probe_session:
             await probe_session.execute(select(1))
-    except OperationalError as error:
-        pytest.skip(f"PostgreSQL integration database is unavailable: {error}")
+    except OperationalError:
+        pytest.fail("PostgreSQL is unavailable", pytrace=False)
 
     suffix = uuid4().hex
     tenant = Tenant(id=uuid4(), name="Dashboard Tenant", slug=f"dash-{suffix}")

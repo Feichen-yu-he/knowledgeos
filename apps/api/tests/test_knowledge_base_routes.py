@@ -77,8 +77,8 @@ async def knowledge_base_test_data(isolated_database_url: str) -> KnowledgeBaseT
     try:
         async with AsyncSessionLocal() as probe_session:
             await probe_session.execute(select(1))
-    except OperationalError as error:
-        pytest.skip(f"PostgreSQL integration database is unavailable: {error}")
+    except OperationalError:
+        pytest.fail("PostgreSQL is unavailable", pytrace=False)
 
     suffix = uuid4().hex
     tenant = Tenant(
