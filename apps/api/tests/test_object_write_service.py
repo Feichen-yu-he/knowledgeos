@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -41,6 +42,7 @@ def _id(value: int) -> UUID:
 
 
 _SOURCE_DOCUMENT_ID = _id(5)
+_DATABASE_GRACE_BOUNDARY = datetime(2026, 8, 22, 12, 10, tzinfo=UTC)
 
 
 def _upload() -> ValidatedUpload:
@@ -109,6 +111,16 @@ def _reservation(*, source_document_id: UUID | None = _SOURCE_DOCUMENT_ID) -> Re
 
 def _intent(identity: ObjectWriteIdentity, *, state: ObjectWriteState) -> DocumentObjectWriteIntent:
     now = datetime(2026, 8, 22, tzinfo=UTC)
+    cleanup_after = (
+        now
+        if state
+        in {
+            ObjectWriteState.RESERVED,
+            ObjectWriteState.OBJECT_VERIFIED,
+            ObjectWriteState.CLEANUP_PENDING,
+        }
+        else None
+    )
     return DocumentObjectWriteIntent(
         id=identity.intent_id,
         document_id=identity.document_id,
@@ -124,10 +136,20 @@ def _intent(identity: ObjectWriteIdentity, *, state: ObjectWriteState) -> Docume
         mime_type=identity.mime_type,
         state=state,
         trace_id="object-write-test",
-        next_attempt_at=now,
+        next_attempt_at=cleanup_after or now,
         object_verified_at=(now if state is not ObjectWriteState.RESERVED else None),
         referenced_at=(now if state is ObjectWriteState.REFERENCED else None),
+        cleanup_after=cleanup_after,
         completed_at=(now if state is ObjectWriteState.REFERENCED else None),
+    )
+
+
+def _clock_offset(statement: Any) -> timedelta | None:
+    if "clock_timestamp()" not in str(statement):
+        return None
+    return next(
+        (value for value in statement.compile().params.values() if isinstance(value, timedelta)),
+        None,
     )
 
 
@@ -389,8 +411,13 @@ class _OrderingSession:
         self.document_queries = 0
         self.intent_queries = 0
         self.commit_calls = 0
+        self.clock_offsets: list[timedelta] = []
 
     async def scalar(self, statement: Any) -> Any:
+        clock_offset = _clock_offset(statement)
+        if clock_offset is not None:
+            self.clock_offsets.append(clock_offset)
+            return _DATABASE_GRACE_BOUNDARY
         description = statement.column_descriptions[0]
         entity = description.get("entity")
         if entity is Document:
@@ -433,6 +460,50 @@ class _OrderingSession:
 
     async def rollback(self) -> None:
         return None
+
+
+@pytest.mark.asyncio
+async def test_version_reservation_uses_one_database_clock_grace_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modules.document import object_write_service
+
+    monkeypatch.setattr(
+        object_write_service,
+        "get_settings",
+        lambda: SimpleNamespace(object_write_reconciler_grace_seconds=321),
+    )
+    current_user = _current_user()
+    knowledge_base = KnowledgeBase(
+        id=_id(3),
+        tenant_id=current_user.auth.tenant_id,
+        name="Knowledge base",
+        status=KnowledgeBaseStatus.ACTIVE,
+        created_by_user_id=current_user.auth.user_id,
+    )
+    source = _finalized(_reservation()).document
+    source.id = _id(5)
+    source.document_family_id = _id(4)
+    source.version = 1
+    source.is_current = True
+    source.status = DocumentStatus.READY
+    session = _OrderingSession(events=[], source=source, knowledge_base=knowledge_base)
+
+    await reserve_version_write(
+        session,  # type: ignore[arg-type]
+        current_user=current_user,
+        document_id=source.id,
+        upload=_upload(),
+        security_level=1,
+        owner=None,
+        effective_date=None,
+        expiry_date=None,
+    )
+
+    assert session.intent is not None
+    assert session.intent.cleanup_after == _DATABASE_GRACE_BOUNDARY
+    assert session.intent.next_attempt_at == _DATABASE_GRACE_BOUNDARY
+    assert session.clock_offsets == [timedelta(seconds=321)]
 
 
 @pytest.mark.asyncio
@@ -608,8 +679,13 @@ class _ReservationSession(MemorySession):
         super().__init__(commit_error=commit_error)
         self.knowledge_base = knowledge_base
         self.added_intent: DocumentObjectWriteIntent | None = None
+        self.clock_offsets: list[timedelta] = []
 
-    async def scalar(self, _: Any) -> Any:
+    async def scalar(self, statement: Any) -> Any:
+        clock_offset = _clock_offset(statement)
+        if clock_offset is not None:
+            self.clock_offsets.append(clock_offset)
+            return _DATABASE_GRACE_BOUNDARY
         return self.knowledge_base
 
     def add(self, entity: Any) -> None:
@@ -627,6 +703,100 @@ class _AddedIntentSessionFactory:
         intent = self.source.added_intent
         assert intent is not None
         return MemorySession({(DocumentObjectWriteIntent, intent.id): intent})
+
+
+class _MismatchedBoundarySessionFactory(_AddedIntentSessionFactory):
+    def __call__(self) -> MemorySession:
+        self.calls += 1
+        intent = self.source.added_intent
+        assert intent is not None
+        intent.cleanup_after = _DATABASE_GRACE_BOUNDARY
+        intent.next_attempt_at = _DATABASE_GRACE_BOUNDARY + timedelta(seconds=1)
+        return MemorySession({(DocumentObjectWriteIntent, intent.id): intent})
+
+
+@pytest.mark.asyncio
+async def test_initial_reservation_uses_exact_database_boundary_after_ambiguous_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modules.document import object_write_service
+
+    monkeypatch.setattr(
+        object_write_service,
+        "get_settings",
+        lambda: SimpleNamespace(object_write_reconciler_grace_seconds=654),
+    )
+    current_user = _current_user()
+    knowledge_base = KnowledgeBase(
+        id=_id(3),
+        tenant_id=current_user.auth.tenant_id,
+        name="Knowledge base",
+        status=KnowledgeBaseStatus.ACTIVE,
+        created_by_user_id=current_user.auth.user_id,
+    )
+    session = _ReservationSession(
+        knowledge_base, commit_error=RuntimeError("reservation commit outcome unknown")
+    )
+    factory = _AddedIntentSessionFactory(session)
+    bind_object_write_session_factory(session, factory)  # type: ignore[arg-type]
+
+    reservation = await reserve_initial_write(
+        session,  # type: ignore[arg-type]
+        current_user=current_user,
+        knowledge_base_id=knowledge_base.id,
+        upload=_upload(),
+        security_level=1,
+        owner=None,
+        effective_date=None,
+        expiry_date=None,
+    )
+
+    assert session.added_intent is not None
+    assert reservation.identity.intent_id == session.added_intent.id
+    assert session.added_intent.cleanup_after == _DATABASE_GRACE_BOUNDARY
+    assert session.added_intent.next_attempt_at == _DATABASE_GRACE_BOUNDARY
+    assert session.clock_offsets == [timedelta(seconds=654)]
+    assert factory.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_reservation_commit_readback_rejects_mismatched_grace_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modules.document import object_write_service
+
+    monkeypatch.setattr(
+        object_write_service,
+        "get_settings",
+        lambda: SimpleNamespace(object_write_reconciler_grace_seconds=600),
+    )
+    current_user = _current_user()
+    knowledge_base = KnowledgeBase(
+        id=_id(3),
+        tenant_id=current_user.auth.tenant_id,
+        name="Knowledge base",
+        status=KnowledgeBaseStatus.ACTIVE,
+        created_by_user_id=current_user.auth.user_id,
+    )
+    session = _ReservationSession(
+        knowledge_base, commit_error=RuntimeError("reservation commit outcome unknown")
+    )
+    factory = _MismatchedBoundarySessionFactory(session)
+    bind_object_write_session_factory(session, factory)  # type: ignore[arg-type]
+
+    with pytest.raises(ObjectWriteUnavailableError):
+        await reserve_initial_write(
+            session,  # type: ignore[arg-type]
+            current_user=current_user,
+            knowledge_base_id=knowledge_base.id,
+            upload=_upload(),
+            security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
+        )
+
+    assert factory.calls == 1
 
 
 @pytest.mark.asyncio
@@ -749,6 +919,57 @@ async def test_cancelled_verification_commit_reads_back_then_always_propagates()
 
     assert intent.state is ObjectWriteState.OBJECT_VERIFIED
     assert session.rollback_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_object_verification_retains_reserved_grace_boundary() -> None:
+    from modules.document import object_write_service
+
+    reservation = _reservation()
+    identity = reservation.identity
+    intent = _intent(identity, state=ObjectWriteState.RESERVED)
+    grace_boundary = datetime(2026, 8, 22, 12, 10, tzinfo=UTC)
+    intent.cleanup_after = grace_boundary
+    intent.next_attempt_at = grace_boundary
+    session = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+
+    await object_write_service._mark_object_verified(
+        session,  # type: ignore[arg-type]
+        session_factory=MemorySessionFactory(MemorySession()),  # type: ignore[arg-type]
+        identity=identity,
+    )
+
+    assert intent.state is ObjectWriteState.OBJECT_VERIFIED
+    assert intent.cleanup_after == grace_boundary
+    assert intent.next_attempt_at == grace_boundary
+
+
+@pytest.mark.asyncio
+async def test_verification_commit_readback_rejects_changed_grace_boundary() -> None:
+    from modules.document import object_write_service
+
+    reservation = _reservation()
+    identity = reservation.identity
+    grace_boundary = datetime(2026, 8, 22, 12, 10, tzinfo=UTC)
+    intent = _intent(identity, state=ObjectWriteState.RESERVED)
+    intent.cleanup_after = grace_boundary
+    intent.next_attempt_at = grace_boundary
+    persisted = _intent(identity, state=ObjectWriteState.OBJECT_VERIFIED)
+    persisted.cleanup_after = grace_boundary
+    persisted.next_attempt_at = grace_boundary + timedelta(seconds=1)
+    session = MemorySession(
+        {(DocumentObjectWriteIntent, identity.intent_id): intent},
+        commit_error=RuntimeError("verification commit outcome unknown"),
+    )
+
+    with pytest.raises(ObjectWriteUnavailableError):
+        await object_write_service._mark_object_verified(
+            session,  # type: ignore[arg-type]
+            session_factory=MemorySessionFactory(
+                MemorySession({(DocumentObjectWriteIntent, identity.intent_id): persisted})
+            ),  # type: ignore[arg-type]
+            identity=identity,
+        )
 
 
 @pytest.mark.asyncio

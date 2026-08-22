@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import DateTime, cast, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -118,8 +118,15 @@ async def reserve_initial_write(
         expiry_date=expiry_date,
         created_by_user_id=current_user.auth.user_id,
     )
-    session.add(_new_intent(reservation=reservation, trace_id=current_user.auth.trace_id))
-    await _commit_reservation(session, identity=identity)
+    grace_boundary = await _reservation_grace_boundary(session)
+    session.add(
+        _new_intent(
+            reservation=reservation,
+            trace_id=current_user.auth.trace_id,
+            grace_boundary=grace_boundary,
+        )
+    )
+    await _commit_reservation(session, identity=identity, grace_boundary=grace_boundary)
     return reservation
 
 
@@ -218,8 +225,15 @@ async def reserve_version_write(
         expiry_date=inherited_expiry_date,
         created_by_user_id=current_user.auth.user_id,
     )
-    session.add(_new_intent(reservation=reservation, trace_id=current_user.auth.trace_id))
-    await _commit_reservation(session, identity=identity)
+    grace_boundary = await _reservation_grace_boundary(session)
+    session.add(
+        _new_intent(
+            reservation=reservation,
+            trace_id=current_user.auth.trace_id,
+            grace_boundary=grace_boundary,
+        )
+    )
+    await _commit_reservation(session, identity=identity, grace_boundary=grace_boundary)
     return reservation
 
 
@@ -530,6 +544,8 @@ async def _mark_object_verified(
         or not _intent_matches(intent, identity)
         or intent.lease_owner is not None
         or intent.lease_expires_at is not None
+        or intent.cleanup_after is None
+        or intent.next_attempt_at != intent.cleanup_after
         or intent.state not in {ObjectWriteState.RESERVED, ObjectWriteState.OBJECT_VERIFIED}
     ):
         await _best_effort_rollback(session)
@@ -538,6 +554,7 @@ async def _mark_object_verified(
         intent.state = ObjectWriteState.OBJECT_VERIFIED
         intent.object_verified_at = datetime.now(UTC)
         intent.last_error = None
+    grace_boundary = intent.cleanup_after
     try:
         await session.commit()
     except BaseException as error:
@@ -556,12 +573,19 @@ async def _mark_object_verified(
             and persisted.state is ObjectWriteState.OBJECT_VERIFIED
             and persisted.lease_owner is None
             and persisted.lease_expires_at is None
+            and persisted.cleanup_after == grace_boundary
+            and persisted.next_attempt_at == grace_boundary
         ):
             return
         raise ObjectWriteUnavailableError("Object verification outcome is unavailable") from None
 
 
-async def _commit_reservation(session: AsyncSession, *, identity: ObjectWriteIdentity) -> None:
+async def _commit_reservation(
+    session: AsyncSession,
+    *,
+    identity: ObjectWriteIdentity,
+    grace_boundary: datetime,
+) -> None:
     try:
         await session.commit()
     except BaseException as error:
@@ -582,6 +606,8 @@ async def _commit_reservation(session: AsyncSession, *, identity: ObjectWriteIde
                 and persisted.state is ObjectWriteState.RESERVED
                 and persisted.lease_owner is None
                 and persisted.lease_expires_at is None
+                and persisted.cleanup_after == grace_boundary
+                and persisted.next_attempt_at == grace_boundary
             ):
                 return
         if isinstance(error, asyncio.CancelledError):
@@ -713,7 +739,24 @@ def _new_identity(
     )
 
 
-def _new_intent(*, reservation: ReservedObjectWrite, trace_id: str) -> DocumentObjectWriteIntent:
+async def _reservation_grace_boundary(session: AsyncSession) -> datetime:
+    grace_seconds = get_settings().object_write_reconciler_grace_seconds
+    boundary = await session.scalar(
+        select(
+            cast(func.clock_timestamp(), DateTime(timezone=True)) + timedelta(seconds=grace_seconds)
+        )
+    )
+    if boundary is None:
+        raise ObjectWriteUnavailableError("Document reservation clock is unavailable")
+    return boundary
+
+
+def _new_intent(
+    *,
+    reservation: ReservedObjectWrite,
+    trace_id: str,
+    grace_boundary: datetime,
+) -> DocumentObjectWriteIntent:
     identity = reservation.identity
     return DocumentObjectWriteIntent(
         id=identity.intent_id,
@@ -730,6 +773,8 @@ def _new_intent(*, reservation: ReservedObjectWrite, trace_id: str) -> DocumentO
         mime_type=identity.mime_type,
         state=ObjectWriteState.RESERVED,
         trace_id=trace_id.strip()[:255] or f"object-write:{identity.intent_id}",
+        next_attempt_at=grace_boundary,
+        cleanup_after=grace_boundary,
     )
 
 

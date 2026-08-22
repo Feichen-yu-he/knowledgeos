@@ -725,6 +725,23 @@ async def test_upload_releases_database_locks_before_object_put(
                 .with_for_update(nowait=True)
             )
             assert locked is not None
+            reserved_intent = await lock_session.scalar(
+                select(DocumentObjectWriteIntent).where(
+                    DocumentObjectWriteIntent.knowledge_base_id
+                    == knowledge_base_test_data.admin_knowledge_base_id,
+                    DocumentObjectWriteIntent.state == ObjectWriteState.RESERVED,
+                )
+            )
+            database_now = await lock_session.scalar(select(func.clock_timestamp()))
+            assert reserved_intent is not None
+            assert database_now is not None
+            assert reserved_intent.cleanup_after is not None
+            assert reserved_intent.cleanup_after == reserved_intent.next_attempt_at
+            remaining_grace = reserved_intent.cleanup_after - database_now
+            configured_grace = timedelta(
+                seconds=get_settings().object_write_reconciler_grace_seconds
+            )
+            assert configured_grace - timedelta(seconds=30) <= remaining_grace <= configured_grace
             await lock_session.rollback()
     finally:
         storage.release_put.set()
@@ -762,6 +779,23 @@ async def test_version_upload_releases_family_lock_before_object_put(
                 .with_for_update(nowait=True)
             )
             assert locked is not None
+            reserved_intent = await lock_session.scalar(
+                select(DocumentObjectWriteIntent).where(
+                    DocumentObjectWriteIntent.source_document_id
+                    == knowledge_base_test_data.ready_document_id,
+                    DocumentObjectWriteIntent.state == ObjectWriteState.RESERVED,
+                )
+            )
+            database_now = await lock_session.scalar(select(func.clock_timestamp()))
+            assert reserved_intent is not None
+            assert database_now is not None
+            assert reserved_intent.cleanup_after is not None
+            assert reserved_intent.cleanup_after == reserved_intent.next_attempt_at
+            remaining_grace = reserved_intent.cleanup_after - database_now
+            configured_grace = timedelta(
+                seconds=get_settings().object_write_reconciler_grace_seconds
+            )
+            assert configured_grace - timedelta(seconds=30) <= remaining_grace <= configured_grace
             await lock_session.rollback()
         delete_response = await knowledge_base_client.delete(
             f"/api/v1/documents/{knowledge_base_test_data.ready_document_id}"
