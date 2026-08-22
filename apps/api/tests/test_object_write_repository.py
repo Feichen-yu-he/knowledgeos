@@ -484,6 +484,32 @@ async def test_reference_inspection_accepts_only_the_exact_document_job_and_outb
     assert inspection.reason is None
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [None, ["not", "an", "object"]],
+    ids=["json-null", "json-array"],
+)
+@pytest.mark.asyncio
+async def test_reference_inspection_rejects_a_non_object_outbox_payload(
+    repository_database: RepositoryDatabase,
+    payload: object,
+) -> None:
+    identity = await _seed_intent(repository_database)
+    await _seed_reference_facts(repository_database, identity)
+    async with repository_database.session_factory.begin() as session:
+        await session.execute(
+            update(IngestionJobOutbox)
+            .where(IngestionJobOutbox.job_id == identity.ingestion_job_id)
+            .values(payload=payload)
+        )
+    repository = PostgresObjectWriteRepository(repository_database.session_factory)
+
+    inspection = await repository.inspect_reference(intent_id=identity.intent_id)
+
+    assert inspection.status is ReferenceStatus.CONFLICT
+    assert inspection.reason is not None
+
+
 @pytest.mark.parametrize("partial", ["document", "document_job", "different_job"])
 @pytest.mark.asyncio
 async def test_reference_inspection_rejects_partial_or_different_job_facts(

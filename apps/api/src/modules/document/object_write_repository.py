@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -394,6 +395,8 @@ def _reference_matches(
     ):
         return False
     payload = outbox.payload
+    if not isinstance(payload, Mapping):
+        return False
     return (
         outbox.job_id == identity.ingestion_job_id
         and outbox.tenant_id == identity.tenant_id
