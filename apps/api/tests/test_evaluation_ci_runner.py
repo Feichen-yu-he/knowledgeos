@@ -5,6 +5,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github/workflows/quality.yml"
 DETERMINISTIC_RUNNER = REPO_ROOT / "infra/scripts/run-evaluation-deterministic.sh"
+TEST_COMPOSE = REPO_ROOT / "infra/compose/docker-compose.test.yml"
 
 
 def test_quality_workflow_enforces_all_evaluation_layers() -> None:
@@ -32,3 +33,14 @@ def test_deterministic_runner_executes_both_sprints_without_final() -> None:
     assert "for split in dev validation" in text
     assert "--split final" not in text
     assert "EVALUATION_FINAL_APPROVED" not in text
+
+
+def test_api_integration_compose_overrides_image_volumes_with_tmpfs() -> None:
+    text = TEST_COMPOSE.read_text(encoding="utf-8")
+    for path in (
+        "/var/lib/postgresql/data",
+        "/data",
+        "/qdrant/storage",
+    ):
+        assert path in text
+    assert text.count("tmpfs:") == 4
