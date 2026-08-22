@@ -233,7 +233,8 @@ def test_configured_but_unreachable_minio_fails_instead_of_skipping_or_usage_err
     )
 
     output = result.stdout + result.stderr
-    assert result.returncode != 0, output
+    assert result.returncode == int(pytest.ExitCode.TESTS_FAILED), output
+    assert result.returncode != int(pytest.ExitCode.USAGE_ERROR), output
     assert "\nObject storage is unavailable\n" in output
     assert "skipped" not in output.lower()
     assert "usageerror" not in output.lower()

@@ -5,7 +5,7 @@ import threading
 import traceback
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from clients import object_storage as object_storage_module
 from clients.object_storage import (
@@ -119,7 +119,7 @@ async def test_put_bytes_if_absent_uses_conditional_write_and_verifies_readback(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [403, 500])
+@pytest.mark.parametrize("status_code", [401, 403, 500])
 async def test_stat_object_returns_none_only_for_confirmed_404(status_code: int) -> None:
     fake = RecordingBotoClient()
     fake.head_error = _client_error(404)
@@ -132,6 +132,18 @@ async def test_stat_object_returns_none_only_for_confirmed_404(status_code: int)
         await storage.stat_object(key=KEY)
     assert "secret.example" not in str(error.value)
     assert "secret" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_stat_object_maps_botocore_head_failure_to_safe_storage_error() -> None:
+    fake = RecordingBotoClient()
+    fake.head_error = BotoCoreError()
+    storage = _storage(fake)
+
+    with pytest.raises(ObjectStorageError, match="Unable to read document object") as error:
+        await storage.stat_object(key=KEY)
+
+    assert str(error.value) == "Unable to read document object"
 
 
 @pytest.mark.asyncio
@@ -301,11 +313,15 @@ async def test_put_timeout_is_safe_and_does_not_delete_ambiguous_object() -> Non
     )
     await asyncio.to_thread(fake.started.wait, 1)
 
+    await asyncio.sleep(0.02)
+    assert task.done() is False
+    try:
+        assert not hasattr(fake, "delete_calls")
+    finally:
+        fake.release.set()
+        await asyncio.to_thread(fake.completed.wait, 1)
     with pytest.raises(ObjectStorageError, match="Unable to upload document object"):
         await task
-    assert not hasattr(fake, "delete_calls")
-    fake.release.set()
-    await asyncio.to_thread(fake.completed.wait, 1)
     assert await storage.stat_object(key=KEY) == StoredObject(4, "etag-1", CHECKSUM)
 
 
@@ -324,10 +340,15 @@ async def test_put_caller_cancellation_is_preserved_and_does_not_delete_ambiguou
     await asyncio.to_thread(fake.started.wait, 1)
     task.cancel()
 
+    await asyncio.sleep(0)
+    assert task.done() is False
+    try:
+        assert not hasattr(fake, "delete_calls")
+    finally:
+        fake.release.set()
+        await asyncio.to_thread(fake.completed.wait, 1)
     with pytest.raises(asyncio.CancelledError):
         await task
-    fake.release.set()
-    await asyncio.to_thread(fake.completed.wait, 1)
     assert await storage.stat_object(key=KEY) == StoredObject(4, "etag-1", CHECKSUM)
 
 

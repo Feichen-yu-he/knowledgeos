@@ -152,7 +152,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    unresolved_count = op.get_bind().scalar(
+    bind = op.get_bind()
+    bind.execute(sa.text("LOCK TABLE document_object_write_intents IN ACCESS EXCLUSIVE MODE"))
+    unresolved_count = bind.scalar(
         sa.text(
             """
             SELECT count(*)

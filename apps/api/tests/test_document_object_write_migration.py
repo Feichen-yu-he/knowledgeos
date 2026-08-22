@@ -145,6 +145,9 @@ def test_object_write_migration_downgrade_fails_closed_with_unresolved_intents(m
     statements: list[str] = []
 
     class ReservedIntentBind:
+        def execute(self, statement: object) -> None:
+            statements.append(str(statement))
+
         def scalar(self, statement: object) -> int:
             statements.append(str(statement))
             return 1
@@ -161,7 +164,10 @@ def test_object_write_migration_downgrade_fails_closed_with_unresolved_intents(m
     with pytest.raises(RuntimeError, match="unresolved document object write intents exist"):
         migration.downgrade()
 
-    assert len(statements) == 1
-    assert "'reserved'::document_object_write_state" in statements[0]
-    assert "'manual_review'::document_object_write_state" in statements[0]
+    assert len(statements) == 2
+    assert statements[0].strip() == (
+        "LOCK TABLE document_object_write_intents IN ACCESS EXCLUSIVE MODE"
+    )
+    assert "'reserved'::document_object_write_state" in statements[1]
+    assert "'manual_review'::document_object_write_state" in statements[1]
     assert dropped == []

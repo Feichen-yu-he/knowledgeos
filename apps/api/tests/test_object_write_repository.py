@@ -906,9 +906,14 @@ async def test_every_writeback_rejects_a_lost_owner_without_mutation(
             retry_delay_seconds=5,
             error="safe retry",
         ),
+        await repository.record_failed_manual_review(
+            intent_id=identity.intent_id,
+            owner="lost-owner",
+            error="safe exhausted retry",
+        ),
     ]
 
-    assert results == [False, False, False, False, False]
+    assert results == [False, False, False, False, False, False]
     async with repository_database.session_factory() as session:
         persisted = await session.get(DocumentObjectWriteIntent, identity.intent_id)
     assert persisted is not None
@@ -949,9 +954,9 @@ async def test_writeback_rejects_an_expired_lease_even_for_the_same_owner(
 async def test_lease_owned_writebacks_persist_exact_states_and_database_timestamps(
     repository_database: RepositoryDatabase,
 ) -> None:
-    identities = [await _seed_intent(repository_database) for _ in range(5)]
+    identities = [await _seed_intent(repository_database) for _ in range(6)]
     repository = PostgresObjectWriteRepository(repository_database.session_factory)
-    claimed = await repository.claim_due(owner="reconciler-writes", lease_seconds=60, batch_size=5)
+    claimed = await repository.claim_due(owner="reconciler-writes", lease_seconds=60, batch_size=6)
     assert {item.identity.intent_id for item in claimed} == {
         identity.intent_id for identity in identities
     }
@@ -982,9 +987,14 @@ async def test_lease_owned_writebacks_persist_exact_states_and_database_timestam
         retry_delay_seconds=11,
         error="y" * 1200,
     )
+    exhausted = await repository.record_failed_manual_review(
+        intent_id=identities[5].intent_id,
+        owner="reconciler-writes",
+        error="z" * 1200,
+    )
     after = await _database_now(repository_database)
 
-    assert [referenced, deferred, cleaned, reviewed, failed] == [True] * 5
+    assert [referenced, deferred, cleaned, reviewed, failed, exhausted] == [True] * 6
     async with repository_database.session_factory() as session:
         persisted = {
             item.id: item
@@ -1028,6 +1038,15 @@ async def test_lease_owned_writebacks_persist_exact_states_and_database_timestam
     assert failed_row.next_attempt_at - failed_row.last_attempt_at == timedelta(seconds=11)
     assert failed_row.last_error == "y" * 1000
     assert failed_row.lease_owner is failed_row.lease_expires_at is None
+
+    exhausted_row = persisted[identities[5].intent_id]
+    assert exhausted_row.state is ObjectWriteState.MANUAL_REVIEW
+    assert exhausted_row.attempt_count == exhausted_row.failure_count == 1
+    assert exhausted_row.last_attempt_at == exhausted_row.completed_at
+    assert exhausted_row.last_attempt_at is not None
+    assert before <= exhausted_row.last_attempt_at <= after
+    assert exhausted_row.last_error == "z" * 1000
+    assert exhausted_row.lease_owner is exhausted_row.lease_expires_at is None
 
 
 @pytest.mark.asyncio

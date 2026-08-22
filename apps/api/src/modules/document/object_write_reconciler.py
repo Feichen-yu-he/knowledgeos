@@ -8,6 +8,7 @@ import math
 import os
 import re
 import socket
+import time
 from collections import Counter
 from collections.abc import Awaitable
 from datetime import datetime
@@ -86,6 +87,14 @@ class ObjectWriteRepository(Protocol):
         error: str,
     ) -> bool: ...
 
+    async def record_failed_manual_review(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        error: str,
+    ) -> bool: ...
+
     async def metrics(self) -> ObjectWriteMetrics: ...
 
 
@@ -155,6 +164,34 @@ class ObjectWriteReconciler:
         self.operation_timeout_seconds = operation_timeout_seconds
 
     async def reconcile_item(self, item: ClaimedObjectWrite) -> ReconcileResult:
+        started_at = time.monotonic()
+        try:
+            result = await self._reconcile_item(item)
+        except asyncio.CancelledError:
+            self._log_intent_result(
+                item,
+                started_at=started_at,
+                outcome="cancelled",
+                lost_lease=False,
+            )
+            raise
+        except BaseException:
+            self._log_intent_result(
+                item,
+                started_at=started_at,
+                outcome="exception",
+                lost_lease=False,
+            )
+            raise
+        self._log_intent_result(
+            item,
+            started_at=started_at,
+            outcome=result.value,
+            lost_lease=result is ReconcileResult.LOST_LEASE,
+        )
+        return result
+
+    async def _reconcile_item(self, item: ClaimedObjectWrite) -> ReconcileResult:
         try:
             inspection = await self.repository.inspect_reference(intent_id=item.identity.intent_id)
         except asyncio.CancelledError:
@@ -320,15 +357,9 @@ class ObjectWriteReconciler:
         error: BaseException,
     ) -> ReconcileResult:
         sanitized = sanitize_object_write_error(error)
-        logger.warning(
-            "document_object_write_reconcile owner=%s intent_id=%s outcome=failed error=%s",
-            self.owner,
-            item.identity.intent_id,
-            sanitized,
-        )
         if item.failure_count + 1 >= self.max_failures:
             return await self._record_writeback(
-                self.repository.record_manual_review(
+                self.repository.record_failed_manual_review(
                     intent_id=item.identity.intent_id,
                     owner=self.owner,
                     error=sanitized,
@@ -349,6 +380,28 @@ class ObjectWriteReconciler:
             action="record failed attempt",
         )
 
+    def _log_intent_result(
+        self,
+        item: ClaimedObjectWrite,
+        *,
+        started_at: float,
+        outcome: str,
+        lost_lease: bool,
+    ) -> None:
+        duration_ms = (time.monotonic() - started_at) * 1000
+        log_result = logger.warning if outcome in {"exception", "failed"} else logger.info
+        log_result(
+            "document_object_write_reconcile_intent intent_id=%s tenant_id=%s prior_state=%s "
+            "attempt=%s duration_ms=%.3f outcome=%s lost_lease=%s",
+            item.identity.intent_id,
+            item.identity.tenant_id,
+            item.state.value,
+            item.attempt_count + 1,
+            duration_ms,
+            outcome,
+            str(lost_lease).lower(),
+        )
+
     async def _record_writeback(
         self,
         operation: Awaitable[bool],
@@ -356,17 +409,12 @@ class ObjectWriteReconciler:
         success: ReconcileResult,
         action: str,
     ) -> ReconcileResult:
+        del action
         try:
             recorded = await operation
         except asyncio.CancelledError:
             raise
-        except Exception as cause:
-            error = _operation_error(f"{action} failed", cause)
-            logger.warning(
-                "document_object_write_reconcile owner=%s outcome=failed error=%s",
-                self.owner,
-                sanitize_object_write_error(error),
-            )
+        except Exception:
             return ReconcileResult.FAILED
         return success if recorded else ReconcileResult.LOST_LEASE
 

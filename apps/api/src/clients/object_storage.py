@@ -99,8 +99,8 @@ class ObjectStorageClient:
         conditional_conflict = False
         try:
             async with asyncio.timeout(self._timeout_seconds()):
-                try:
-                    await asyncio.to_thread(
+                put_task = asyncio.create_task(
+                    asyncio.to_thread(
                         self._client.put_object,
                         Bucket=self.bucket,
                         Key=key,
@@ -109,6 +109,9 @@ class ObjectStorageClient:
                         IfNoneMatch="*",
                         Metadata={OBJECT_CHECKSUM_METADATA_KEY: checksum_sha256},
                     )
+                )
+                try:
+                    await _await_dispatched_thread(put_task)
                 except ClientError as error:
                     if not self._is_conditional_conflict(error):
                         raise ObjectStorageError("Unable to upload document object") from None

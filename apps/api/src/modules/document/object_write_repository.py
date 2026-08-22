@@ -39,6 +39,7 @@ class ClaimedObjectWrite:
     cleanup_after: datetime
     failure_count: int
     database_now: datetime
+    attempt_count: int = 0
 
 
 class ReferenceStatus(StrEnum):
@@ -125,6 +126,7 @@ class PostgresObjectWriteRepository:
                         DocumentObjectWriteIntent.state,
                         DocumentObjectWriteIntent.cleanup_after,
                         DocumentObjectWriteIntent.failure_count,
+                        DocumentObjectWriteIntent.attempt_count,
                         due_intents.c.database_now,
                         DocumentObjectWriteIntent.next_attempt_at,
                         DocumentObjectWriteIntent.created_at,
@@ -152,6 +154,7 @@ class PostgresObjectWriteRepository:
                     cleanup_after=row.cleanup_after,
                     failure_count=row.failure_count,
                     database_now=row.database_now,
+                    attempt_count=row.attempt_count,
                 )
                 for row in rows
             ]
@@ -318,6 +321,33 @@ class PostgresObjectWriteRepository:
                 "last_attempt_at": database_clock.c.value,
                 "last_error": _bounded_error(error),
                 "next_attempt_at": database_clock.c.value + timedelta(seconds=retry_delay_seconds),
+                "lease_owner": None,
+                "lease_expires_at": None,
+            },
+        )
+
+    async def record_failed_manual_review(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        error: str,
+    ) -> bool:
+        """Atomically count the terminal failed attempt and enter manual review."""
+        database_clock = _database_clock()
+        return await self._record_state(
+            intent_id=intent_id,
+            owner=owner,
+            database_clock=database_clock,
+            values={
+                "state": ObjectWriteState.MANUAL_REVIEW,
+                "attempt_count": DocumentObjectWriteIntent.attempt_count + 1,
+                "failure_count": DocumentObjectWriteIntent.failure_count + 1,
+                "referenced_at": None,
+                "cleanup_after": None,
+                "completed_at": database_clock.c.value,
+                "last_attempt_at": database_clock.c.value,
+                "last_error": _bounded_error(error),
                 "lease_owner": None,
                 "lease_expires_at": None,
             },

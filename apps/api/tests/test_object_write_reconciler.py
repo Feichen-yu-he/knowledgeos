@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from collections import Counter, deque
@@ -48,6 +49,7 @@ class FakeRepository:
         self.deferred_calls: list[dict[str, object]] = []
         self.cleaned_calls: list[dict[str, object]] = []
         self.manual_review_calls: list[dict[str, object]] = []
+        self.failed_manual_review_calls: list[dict[str, object]] = []
         self.failed_calls: list[dict[str, object]] = []
         self.metrics_value = ObjectWriteMetrics(
             backlog_count=0,
@@ -143,6 +145,18 @@ class FakeRepository:
             }
         )
         return self._writeback("failed")
+
+    async def record_failed_manual_review(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        error: str,
+    ) -> bool:
+        self.failed_manual_review_calls.append(
+            {"intent_id": intent_id, "owner": owner, "error": error}
+        )
+        return self._writeback("failed_manual_review")
 
     async def metrics(self) -> ObjectWriteMetrics:
         return self.metrics_value
@@ -324,6 +338,57 @@ class ThreadTimeoutDeleteStorage(FakeStorage):
         await asyncio.to_thread(blocking_delete)
 
 
+class WorstCaseSequenceStorage(FakeStorage):
+    def __init__(self, *, item: ClaimedObjectWrite, operation_delay: float) -> None:
+        super().__init__()
+        self.item = item
+        self.operation_delay = operation_delay
+        self.stat_count = 0
+
+    async def stat_object(self, *, key: str) -> StoredObject | None:
+        self.stat_calls.append(key)
+        self.stat_count += 1
+        await asyncio.sleep(self.operation_delay)
+        return _stored_object(self.item) if self.stat_count == 1 else None
+
+    async def delete_object(self, *, key: str) -> None:
+        self.delete_calls.append(key)
+        await asyncio.sleep(self.operation_delay)
+
+
+class TimedRenewalRepository(FakeRepository):
+    def __init__(self, *, writeback_delay: float) -> None:
+        super().__init__()
+        self.writeback_delay = writeback_delay
+        self.renewed_at: float | None = None
+        self.lease_deadline: float | None = None
+        self.writeback_at: float | None = None
+
+    async def renew_lease_for_delete(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        lease_seconds: float,
+    ) -> bool:
+        renewed = await super().renew_lease_for_delete(
+            intent_id=intent_id,
+            owner=owner,
+            lease_seconds=lease_seconds,
+        )
+        self.renewed_at = time.monotonic()
+        self.lease_deadline = self.renewed_at + lease_seconds
+        return renewed
+
+    async def record_cleaned(self, *, intent_id: UUID, owner: str) -> bool:
+        await asyncio.sleep(self.writeback_delay)
+        self.writeback_at = time.monotonic()
+        assert self.lease_deadline is not None
+        if self.writeback_at >= self.lease_deadline:
+            return False
+        return await super().record_cleaned(intent_id=intent_id, owner=owner)
+
+
 def _claimed_item(
     *,
     cleanup_delta: timedelta = timedelta(seconds=-1),
@@ -483,6 +548,28 @@ async def test_exact_orphan_after_grace_is_deleted_and_404_confirmed() -> None:
 
 
 @pytest.mark.asyncio
+async def test_renewed_lease_covers_worst_case_delete_head_and_writeback_sequence() -> None:
+    item = _claimed_item()
+    repository = TimedRenewalRepository(writeback_delay=0.015)
+    storage = WorstCaseSequenceStorage(item=item, operation_delay=0.04)
+    reconciler = _reconciler(
+        repository,
+        storage,
+        operation_timeout_seconds=0.05,
+    )
+    reconciler.lease_seconds = 0.12
+
+    result = await reconciler.reconcile_item(item)
+
+    assert result is ReconcileResult.CLEANED
+    assert repository.renewed_at is not None
+    assert repository.writeback_at is not None
+    assert repository.writeback_at - repository.renewed_at < reconciler.lease_seconds
+    assert storage.delete_calls == [item.identity.object_key]
+    assert storage.stat_calls == [item.identity.object_key, item.identity.object_key]
+
+
+@pytest.mark.asyncio
 async def test_object_metadata_conflict_enters_manual_review_without_delete() -> None:
     item = _claimed_item()
     repository = FakeRepository()
@@ -549,10 +636,41 @@ async def test_retry_exhaustion_enters_manual_review_without_forced_delete() -> 
     result = await _reconciler(repository, storage, max_failures=3).reconcile_item(item)
 
     assert result is ReconcileResult.MANUAL_REVIEW
-    assert len(repository.manual_review_calls) == 1
+    assert len(repository.failed_manual_review_calls) == 1
+    assert repository.manual_review_calls == []
     assert repository.failed_calls == []
     assert repository.cleaned_calls == []
     assert storage.delete_calls == []
+
+
+@pytest.mark.asyncio
+async def test_per_intent_audit_log_has_safe_context_and_explicit_lost_lease(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    item = _claimed_item(failure_count=4)
+    repository = FakeRepository(writeback_results={"cleaned": False})
+    storage = FakeStorage(stats=[None])
+
+    with caplog.at_level(logging.INFO, logger=reconciler_module.__name__):
+        result = await _reconciler(repository, storage).reconcile_item(item)
+
+    assert result is ReconcileResult.LOST_LEASE
+    audit_lines = [
+        record.getMessage()
+        for record in caplog.records
+        if "document_object_write_reconcile_intent" in record.getMessage()
+    ]
+    assert len(audit_lines) == 1
+    audit = audit_lines[0]
+    assert f"tenant_id={item.identity.tenant_id}" in audit
+    assert f"prior_state={item.state.value}" in audit
+    assert "attempt=1" in audit
+    assert "outcome=lost_lease" in audit
+    assert "lost_lease=true" in audit
+    assert re.search(r"duration_ms=\d+\.\d{3}", audit)
+    assert item.identity.object_key not in audit
+    assert "content" not in audit.lower()
+    assert "provider body" not in audit.lower()
 
 
 @pytest.mark.asyncio

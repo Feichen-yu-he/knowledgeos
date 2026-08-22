@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import threading
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -920,3 +921,124 @@ def test_real_online_migration_cycle_and_unresolved_downgrade_guard(
         connection.rollback()
         connection.exec_driver_sql(f"SET search_path TO {_quote(connection, schema)}, pg_catalog")
         assert connection.exec_driver_sql(f"SELECT count(*) FROM {table}").scalar_one() == 1
+
+
+def test_real_downgrade_lock_prevents_reservation_from_slipping_past_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    migration_schema: tuple[Engine, str],
+) -> None:
+    engine, schema = migration_schema
+    migration = _load_migration("object_write_downgrade_lock_race")
+    lock_acquired = threading.Event()
+    release_guard = threading.Event()
+    insert_started = threading.Event()
+    insert_finished = threading.Event()
+    downgrade_errors: list[BaseException] = []
+    insert_errors: list[BaseException] = []
+
+    with engine.connect() as downgrade_connection:
+        downgrade_connection.exec_driver_sql(
+            f"SET search_path TO {_quote(downgrade_connection, schema)}, pg_catalog"
+        )
+        downgrade_connection.commit()
+        _run_revision(monkeypatch, downgrade_connection, migration, "upgrade")
+        downgrade_connection.commit()
+
+        context = MigrationContext.configure(downgrade_connection)
+        operations = Operations(context)
+
+        class BlockingLockBind:
+            def execute(self, statement: object, *args: object, **kwargs: object):
+                result = downgrade_connection.execute(statement, *args, **kwargs)
+                if str(statement).strip().startswith("LOCK TABLE"):
+                    lock_acquired.set()
+                    if not release_guard.wait(timeout=5):
+                        raise TimeoutError("downgrade guard was not released")
+                return result
+
+            def scalar(self, statement: object, *args: object, **kwargs: object):
+                return downgrade_connection.scalar(statement, *args, **kwargs)
+
+            def __getattr__(self, name: str):
+                return getattr(downgrade_connection, name)
+
+        class BlockingOperations:
+            def __init__(self) -> None:
+                self.bind = BlockingLockBind()
+
+            def get_bind(self) -> BlockingLockBind:
+                return self.bind
+
+            def __getattr__(self, name: str):
+                return getattr(operations, name)
+
+        monkeypatch.setattr(migration, "op", BlockingOperations())
+
+        def run_downgrade() -> None:
+            try:
+                with context.begin_transaction():
+                    migration.downgrade()
+            except BaseException as error:
+                downgrade_errors.append(error)
+
+        def insert_reservation() -> None:
+            try:
+                with engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        f"SET LOCAL search_path TO {_quote(connection, schema)}, pg_catalog"
+                    )
+                    insert_started.set()
+                    connection.execute(
+                        sa.text(
+                            "INSERT INTO document_object_write_intents ("
+                            "id, document_id, ingestion_job_id, tenant_id, knowledge_base_id, "
+                            "document_family_id, version, object_key, expected_checksum, "
+                            "file_size_bytes, mime_type, trace_id) VALUES ("
+                            ":id, :document_id, :ingestion_job_id, :tenant_id, "
+                            ":knowledge_base_id, :document_family_id, 1, 'racing-reservation', "
+                            "'checksum', 1, 'text/plain', 'downgrade-race')"
+                        ),
+                        {
+                            name: uuid4()
+                            for name in (
+                                "id",
+                                "document_id",
+                                "ingestion_job_id",
+                                "tenant_id",
+                                "knowledge_base_id",
+                                "document_family_id",
+                            )
+                        },
+                    )
+            except BaseException as error:
+                insert_errors.append(error)
+            finally:
+                insert_finished.set()
+
+        downgrade_thread = threading.Thread(target=run_downgrade)
+        insert_thread = threading.Thread(target=insert_reservation)
+        downgrade_thread.start()
+        try:
+            assert lock_acquired.wait(timeout=5)
+            insert_thread.start()
+            assert insert_started.wait(timeout=5)
+            assert insert_finished.wait(timeout=0.2) is False
+        finally:
+            release_guard.set()
+            downgrade_thread.join(timeout=5)
+            insert_thread.join(timeout=5)
+
+        assert downgrade_thread.is_alive() is False
+        assert insert_thread.is_alive() is False
+        assert downgrade_errors == []
+        assert len(insert_errors) == 1
+        downgrade_connection.exec_driver_sql(
+            f"SET search_path TO {_quote(downgrade_connection, schema)}, pg_catalog"
+        )
+        downgrade_connection.commit()
+        assert (
+            downgrade_connection.exec_driver_sql(
+                "SELECT to_regclass('document_object_write_intents')"
+            ).scalar_one()
+            is None
+        )
