@@ -4,7 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -455,6 +455,77 @@ async def test_claim_respects_database_due_boundary_batch_and_order(
     async with repository_database.session_factory() as session:
         persisted_future = await session.get(DocumentObjectWriteIntent, future.intent_id)
     assert persisted_future is not None and persisted_future.lease_owner is None
+
+
+@pytest.mark.asyncio
+async def test_renew_lease_for_delete_extends_current_live_owner_from_database_clock(
+    repository_database: RepositoryDatabase,
+) -> None:
+    identity = await _seed_intent(repository_database)
+    repository = PostgresObjectWriteRepository(repository_database.session_factory)
+    claimed = await repository.claim_due(
+        owner="reconciler-owner",
+        lease_seconds=2,
+        batch_size=1,
+    )
+    assert [item.identity.intent_id for item in claimed] == [identity.intent_id]
+    before = await _database_now(repository_database)
+
+    renewed = await repository.renew_lease_for_delete(
+        intent_id=identity.intent_id,
+        owner="reconciler-owner",
+        lease_seconds=17,
+    )
+    after = await _database_now(repository_database)
+
+    assert renewed is True
+    async with repository_database.session_factory() as session:
+        persisted = await session.get(DocumentObjectWriteIntent, identity.intent_id)
+    assert persisted is not None and persisted.lease_expires_at is not None
+    assert before + timedelta(seconds=17) <= persisted.lease_expires_at
+    assert persisted.lease_expires_at <= after + timedelta(seconds=17)
+
+
+@pytest.mark.asyncio
+async def test_renew_lease_for_delete_rejects_wrong_or_expired_owner_without_mutation(
+    repository_database: RepositoryDatabase,
+) -> None:
+    identity = await _seed_intent(repository_database)
+    repository = PostgresObjectWriteRepository(repository_database.session_factory)
+    await repository.claim_due(
+        owner="reconciler-owner",
+        lease_seconds=60,
+        batch_size=1,
+    )
+    async with repository_database.session_factory() as session:
+        initially_claimed = await session.get(DocumentObjectWriteIntent, identity.intent_id)
+        assert initially_claimed is not None
+        original_expiry = initially_claimed.lease_expires_at
+
+    wrong_owner = await repository.renew_lease_for_delete(
+        intent_id=identity.intent_id,
+        owner="other-owner",
+        lease_seconds=17,
+    )
+    async with repository_database.session_factory.begin() as session:
+        persisted = await session.get(DocumentObjectWriteIntent, identity.intent_id)
+        assert persisted is not None and persisted.lease_expires_at == original_expiry
+        persisted.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    expired_owner = await repository.renew_lease_for_delete(
+        intent_id=identity.intent_id,
+        owner="reconciler-owner",
+        lease_seconds=17,
+    )
+
+    assert wrong_owner is False
+    assert expired_owner is False
+    async with repository_database.session_factory() as session:
+        persisted = await session.get(DocumentObjectWriteIntent, identity.intent_id)
+    assert persisted is not None
+    assert persisted.lease_owner == "reconciler-owner"
+    assert persisted.lease_expires_at is not None
+    assert persisted.lease_expires_at < datetime.now(UTC)
 
 
 @pytest.mark.asyncio

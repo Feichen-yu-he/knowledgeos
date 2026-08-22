@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import TypeVar
 
 import boto3
 from botocore.config import Config
@@ -14,6 +15,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from core.config import Settings, get_settings
 
 OBJECT_CHECKSUM_METADATA_KEY = "knowledgeos-sha256"
+
+_T = TypeVar("_T")
 
 
 class ObjectStorageConfigurationError(RuntimeError):
@@ -57,6 +60,7 @@ class ObjectStorageClient:
         self.bucket = settings.object_storage_bucket
         self._operation_timeout_seconds = settings.object_storage_operation_timeout_seconds
         self.operation_timeout_seconds = settings.object_storage_operation_timeout_seconds
+        network_timeout_seconds = settings.object_storage_operation_timeout_seconds / 2
         self._client = boto3.client(
             "s3",
             endpoint_url=settings.object_storage_endpoint_url,
@@ -65,7 +69,13 @@ class ObjectStorageClient:
             region_name=settings.object_storage_region,
             use_ssl=settings.object_storage_use_ssl,
             verify=settings.object_storage_tls_verify,
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                connect_timeout=network_timeout_seconds,
+                read_timeout=network_timeout_seconds,
+                retries={"mode": "standard", "total_max_attempts": 1},
+            ),
         )
 
     async def put_bytes(self, *, key: str, content: bytes, content_type: str) -> None:
@@ -125,11 +135,11 @@ class ObjectStorageClient:
 
     async def stat_object(self, *, key: str) -> StoredObject | None:
         """Read object identity, returning None only when the provider confirms a 404."""
+        head_task = asyncio.create_task(
+            asyncio.to_thread(self._client.head_object, Bucket=self.bucket, Key=key)
+        )
         try:
-            async with asyncio.timeout(self._timeout_seconds()):
-                response = await asyncio.to_thread(
-                    self._client.head_object, Bucket=self.bucket, Key=key
-                )
+            response = await _await_dispatched_thread(head_task)
         except ClientError as error:
             if self._status_code(error) == 404:
                 return None
@@ -161,12 +171,12 @@ class ObjectStorageClient:
 
     async def delete_object(self, *, key: str) -> None:
         """Delete an uploaded object; S3 delete is idempotent for absent keys."""
+        delete_task = asyncio.create_task(
+            asyncio.to_thread(self._client.delete_object, Bucket=self.bucket, Key=key)
+        )
         try:
-            async with asyncio.timeout(self._timeout_seconds()):
-                await asyncio.to_thread(self._client.delete_object, Bucket=self.bucket, Key=key)
-        except (BotoCoreError, ClientError):
-            raise ObjectStorageError("Unable to delete document object") from None
-        except TimeoutError:
+            await _await_dispatched_thread(delete_task)
+        except (BotoCoreError, ClientError, TimeoutError):
             raise ObjectStorageError("Unable to delete document object") from None
 
     async def object_exists(self, *, key: str) -> bool:
@@ -198,6 +208,29 @@ class ObjectStorageClient:
     @staticmethod
     def _matches_write(stored: StoredObject, *, content_length: int, checksum_sha256: str) -> bool:
         return stored.content_length == content_length and stored.checksum_sha256 == checksum_sha256
+
+
+async def _await_dispatched_thread(task: asyncio.Task[_T]) -> _T:
+    """Delay caller cancellation until a dispatched synchronous operation terminates."""
+    outer_cancellation: asyncio.CancelledError | None = None
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError as cancellation:
+            current = asyncio.current_task()
+            if current is None or not current.cancelling():
+                raise
+            if outer_cancellation is None:
+                outer_cancellation = cancellation
+            current.uncancel()
+        except Exception as cause:
+            if outer_cancellation is not None:
+                raise outer_cancellation from cause
+            raise
+    if outer_cancellation is not None:
+        raise outer_cancellation
+    return result
 
 
 @lru_cache

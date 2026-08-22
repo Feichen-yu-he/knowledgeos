@@ -49,6 +49,14 @@ class ObjectWriteRepository(Protocol):
 
     async def inspect_reference(self, *, intent_id: UUID) -> ReferenceInspection: ...
 
+    async def renew_lease_for_delete(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        lease_seconds: float,
+    ) -> bool: ...
+
     async def record_referenced(self, *, intent_id: UUID, owner: str) -> bool: ...
 
     async def defer_until_grace(
@@ -205,19 +213,36 @@ class ObjectWriteReconciler:
                 success=ReconcileResult.MANUAL_REVIEW,
                 action="record object metadata conflict",
             )
+        try:
+            renewed = await self.repository.renew_lease_for_delete(
+                intent_id=item.identity.intent_id,
+                owner=self.owner,
+                lease_seconds=self.lease_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as cause:
+            return await self._record_failure(
+                item,
+                _operation_error("delete lease renewal failed", cause),
+            )
+        if not renewed:
+            return ReconcileResult.LOST_LEASE
         return await self._await_cancellation_safe(
             self._bounded_delete_and_readback(item),
         )
 
     async def reconcile_once(self) -> Counter[ReconcileResult]:
-        claimed = await self.repository.claim_due(
-            owner=self.owner,
-            lease_seconds=self.lease_seconds,
-            batch_size=self.batch_size,
-        )
         results: Counter[ReconcileResult] = Counter()
-        for item in claimed:
-            results[await self.reconcile_item(item)] += 1
+        for _ in range(self.batch_size):
+            claimed = await self.repository.claim_due(
+                owner=self.owner,
+                lease_seconds=self.lease_seconds,
+                batch_size=1,
+            )
+            if not claimed:
+                break
+            results[await self.reconcile_item(claimed[0])] += 1
         return results
 
     async def _bounded_delete_and_readback(
@@ -253,10 +278,14 @@ class ObjectWriteReconciler:
             async with asyncio.timeout(self.operation_timeout_seconds):
                 await asyncio.shield(delete_task)
         except TimeoutError as cause:
-            if not delete_task.done():
-                delete_task.cancel()
-            await _consume_task(delete_task)
-            return _operation_error("object delete timed out", cause)
+            timeout_error = _operation_error("object delete timed out", cause)
+            try:
+                await asyncio.shield(delete_task)
+            except asyncio.CancelledError as terminal_cause:
+                return _operation_error("object delete was cancelled", terminal_cause)
+            except Exception as terminal_cause:
+                return _operation_error("object delete failed", terminal_cause)
+            return timeout_error
         except asyncio.CancelledError as cause:
             task = asyncio.current_task()
             if task is not None and task.cancelling():
@@ -371,13 +400,6 @@ class ObjectWriteReconciler:
         if failure_count >= exponent_before_cap:
             return self.retry_max_seconds
         return math.ldexp(self.retry_base_seconds, failure_count)
-
-
-async def _consume_task(task: asyncio.Task[object]) -> None:
-    try:
-        await task
-    except (asyncio.CancelledError, Exception):
-        pass
 
 
 async def reconciler_forever(

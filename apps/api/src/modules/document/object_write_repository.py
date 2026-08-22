@@ -188,6 +188,24 @@ class PostgresObjectWriteRepository:
             )
         return ReferenceInspection(ReferenceStatus.EXACT)
 
+    async def renew_lease_for_delete(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        lease_seconds: float,
+    ) -> bool:
+        """Renew only a current live lease immediately before destructive storage work."""
+        database_clock = _database_clock()
+        return await self._record_state(
+            intent_id=intent_id,
+            owner=owner,
+            database_clock=database_clock,
+            values={
+                "lease_expires_at": database_clock.c.value + timedelta(seconds=lease_seconds),
+            },
+        )
+
     async def record_referenced(self, *, intent_id: UUID, owner: str) -> bool:
         database_clock = _database_clock()
         return await self._record_state(

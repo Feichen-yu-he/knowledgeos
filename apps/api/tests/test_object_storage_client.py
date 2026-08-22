@@ -7,6 +7,7 @@ import traceback
 import pytest
 from botocore.exceptions import ClientError
 
+from clients import object_storage as object_storage_module
 from clients.object_storage import (
     OBJECT_CHECKSUM_METADATA_KEY,
     ObjectStorageClient,
@@ -14,6 +15,7 @@ from clients.object_storage import (
     ObjectStorageError,
     StoredObject,
 )
+from core.config import Settings
 
 
 def _client_error(status_code: int, message: str = "provider failure") -> ClientError:
@@ -68,6 +70,35 @@ def _storage(fake: RecordingBotoClient, timeout: float = 0.1) -> ObjectStorageCl
 
 CHECKSUM = "230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5"
 KEY = "tenants/t/kb/k/documents/d/v1/a.txt"
+
+
+def test_client_uses_one_attempt_with_network_timeouts_bounded_by_operation_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def client(service: str, **kwargs: object) -> RecordingBotoClient:
+        captured["service"] = service
+        captured.update(kwargs)
+        return RecordingBotoClient()
+
+    monkeypatch.setattr(object_storage_module.boto3, "client", client)
+    settings = Settings(
+        object_storage_access_key="access-key",
+        object_storage_secret_key="secret-key",
+        object_storage_operation_timeout_seconds=8,
+    )
+
+    ObjectStorageClient(settings)
+
+    config = captured["config"]
+    assert captured["service"] == "s3"
+    assert config.connect_timeout == 4  # type: ignore[union-attr]
+    assert config.read_timeout == 4  # type: ignore[union-attr]
+    assert config.retries == {  # type: ignore[union-attr]
+        "mode": "standard",
+        "total_max_attempts": 1,
+    }
 
 
 @pytest.mark.asyncio
@@ -218,6 +249,44 @@ class BlockingPutClient(RecordingBotoClient):
         return {}
 
 
+class BlockingDeleteClient(RecordingBotoClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.completed = threading.Event()
+
+    def delete_object(self, **kwargs: object) -> dict[str, object]:
+        self.started.set()
+        try:
+            if not self.release.wait(timeout=2):
+                raise TimeoutError("test delete release was not signalled")
+            return {}
+        finally:
+            self.completed.set()
+
+
+class BlockingHeadClient(RecordingBotoClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.completed = threading.Event()
+
+    def head_object(self, **kwargs: object) -> dict[str, object]:
+        self.started.set()
+        try:
+            if not self.release.wait(timeout=2):
+                raise TimeoutError("test head release was not signalled")
+            return {
+                "ContentLength": 4,
+                "ETag": '"etag-1"',
+                "Metadata": {OBJECT_CHECKSUM_METADATA_KEY: CHECKSUM},
+            }
+        finally:
+            self.completed.set()
+
+
 @pytest.mark.asyncio
 async def test_put_timeout_is_safe_and_does_not_delete_ambiguous_object() -> None:
     fake = BlockingPutClient()
@@ -260,3 +329,41 @@ async def test_put_caller_cancellation_is_preserved_and_does_not_delete_ambiguou
     fake.release.set()
     await asyncio.to_thread(fake.completed.wait, 1)
     assert await storage.stat_object(key=KEY) == StoredObject(4, "etag-1", CHECKSUM)
+
+
+@pytest.mark.asyncio
+async def test_delete_caller_cancellation_waits_for_dispatched_sync_call_to_finish() -> None:
+    fake = BlockingDeleteClient()
+    storage = _storage(fake, timeout=1)
+    task = asyncio.create_task(storage.delete_object(key=KEY))
+    assert await asyncio.to_thread(fake.started.wait, 1)
+
+    task.cancel()
+    try:
+        await asyncio.sleep(0)
+        assert task.done() is False
+    finally:
+        fake.release.set()
+        assert await asyncio.to_thread(fake.completed.wait, 1)
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_head_caller_cancellation_waits_for_dispatched_sync_call_to_finish() -> None:
+    fake = BlockingHeadClient()
+    storage = _storage(fake, timeout=1)
+    task = asyncio.create_task(storage.stat_object(key=KEY))
+    assert await asyncio.to_thread(fake.started.wait, 1)
+
+    task.cancel()
+    try:
+        await asyncio.sleep(0)
+        assert task.done() is False
+    finally:
+        fake.release.set()
+        assert await asyncio.to_thread(fake.completed.wait, 1)
+
+    with pytest.raises(asyncio.CancelledError):
+        await task

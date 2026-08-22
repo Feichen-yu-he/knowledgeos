@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections import Counter, deque
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -42,6 +43,7 @@ class FakeRepository:
         self.lease_is_live = True
         self.claim_calls: list[dict[str, object]] = []
         self.inspect_calls: list[UUID] = []
+        self.renew_calls: list[dict[str, object]] = []
         self.referenced_calls: list[dict[str, object]] = []
         self.deferred_calls: list[dict[str, object]] = []
         self.cleaned_calls: list[dict[str, object]] = []
@@ -67,7 +69,7 @@ class FakeRepository:
         )
         if self.lease_is_live and not self.claimed:
             return []
-        claimed, self.claimed = self.claimed, []
+        claimed, self.claimed = self.claimed[:batch_size], self.claimed[batch_size:]
         if claimed:
             self.lease_is_live = True
         return claimed
@@ -81,6 +83,22 @@ class FakeRepository:
     async def record_referenced(self, *, intent_id: UUID, owner: str) -> bool:
         self.referenced_calls.append({"intent_id": intent_id, "owner": owner})
         return self._writeback("referenced")
+
+    async def renew_lease_for_delete(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        lease_seconds: float,
+    ) -> bool:
+        self.renew_calls.append(
+            {
+                "intent_id": intent_id,
+                "owner": owner,
+                "lease_seconds": lease_seconds,
+            }
+        )
+        return self.writeback_results.get("renew_lease_for_delete", True)
 
     async def defer_until_grace(
         self,
@@ -163,11 +181,97 @@ class FakeStorage:
             raise self.delete_error
 
 
+class ExpiringBatchRepository(FakeRepository):
+    def __init__(self, items: list[ClaimedObjectWrite]) -> None:
+        super().__init__(claimed=items)
+        self.lease_is_live = False
+        self.first_intent_id = items[0].identity.intent_id
+        self.first_inspection_started = asyncio.Event()
+        self.release_first_inspection = asyncio.Event()
+        self.initial_deadlines: dict[UUID, float] = {}
+        self.deadlines: dict[UUID, float] = {}
+
+    async def claim_due(
+        self,
+        *,
+        owner: str,
+        lease_seconds: float,
+        batch_size: int,
+    ) -> list[ClaimedObjectWrite]:
+        self.claim_calls.append(
+            {"owner": owner, "lease_seconds": lease_seconds, "batch_size": batch_size}
+        )
+        claimed, self.claimed = self.claimed[:batch_size], self.claimed[batch_size:]
+        claimed_at = time.monotonic()
+        for item in claimed:
+            deadline = claimed_at + lease_seconds
+            self.initial_deadlines[item.identity.intent_id] = deadline
+            self.deadlines[item.identity.intent_id] = deadline
+        return claimed
+
+    async def inspect_reference(self, *, intent_id: UUID) -> ReferenceInspection:
+        self.inspect_calls.append(intent_id)
+        if intent_id == self.first_intent_id:
+            self.first_inspection_started.set()
+            await self.release_first_inspection.wait()
+            return ReferenceInspection(ReferenceStatus.EXACT)
+        return ReferenceInspection(ReferenceStatus.ABSENT)
+
+    async def renew_lease_for_delete(
+        self,
+        *,
+        intent_id: UUID,
+        owner: str,
+        lease_seconds: float,
+    ) -> bool:
+        self.renew_calls.append(
+            {
+                "intent_id": intent_id,
+                "owner": owner,
+                "lease_seconds": lease_seconds,
+            }
+        )
+        now = time.monotonic()
+        if now >= self.deadlines[intent_id]:
+            return False
+        self.deadlines[intent_id] = now + lease_seconds
+        return True
+
+    async def record_referenced(self, *, intent_id: UUID, owner: str) -> bool:
+        self.referenced_calls.append({"intent_id": intent_id, "owner": owner})
+        return time.monotonic() < self.deadlines[intent_id]
+
+    async def record_cleaned(self, *, intent_id: UUID, owner: str) -> bool:
+        self.cleaned_calls.append({"intent_id": intent_id, "owner": owner})
+        return time.monotonic() < self.deadlines[intent_id]
+
+
+class KeyedExactStorage:
+    def __init__(self, items: list[ClaimedObjectWrite]) -> None:
+        self.items = {item.identity.object_key: item for item in items}
+        self.stat_counts = {key: 0 for key in self.items}
+        self.stat_calls: list[str] = []
+        self.delete_calls: list[str] = []
+        self.delete_started_at: dict[str, float] = {}
+
+    async def stat_object(self, *, key: str) -> StoredObject | None:
+        self.stat_calls.append(key)
+        self.stat_counts[key] += 1
+        if self.stat_counts[key] > 1:
+            return None
+        return _stored_object(self.items[key])
+
+    async def delete_object(self, *, key: str) -> None:
+        self.delete_calls.append(key)
+        self.delete_started_at[key] = time.monotonic()
+
+
 class BlockingThreadDeleteStorage(FakeStorage):
     def __init__(self, *, stored: StoredObject) -> None:
         super().__init__(stats=[stored])
         self.delete_started = threading.Event()
         self.release_delete = threading.Event()
+        self.delete_finished = threading.Event()
         self.deleted = False
 
     async def stat_object(self, *, key: str) -> StoredObject | None:
@@ -179,9 +283,12 @@ class BlockingThreadDeleteStorage(FakeStorage):
 
         def blocking_delete() -> None:
             self.delete_started.set()
-            if not self.release_delete.wait(timeout=2):
-                raise TimeoutError("test delete release was not signalled")
-            self.deleted = True
+            try:
+                if not self.release_delete.wait(timeout=2):
+                    raise TimeoutError("test delete release was not signalled")
+                self.deleted = True
+            finally:
+                self.delete_finished.set()
 
         await asyncio.to_thread(blocking_delete)
 
@@ -195,10 +302,26 @@ class SelfCancellingDeleteStorage(FakeStorage):
         await asyncio.sleep(0)
 
 
-class HangingDeleteStorage(FakeStorage):
+class ThreadTimeoutDeleteStorage(FakeStorage):
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.delete_started = threading.Event()
+        self.release_delete = threading.Event()
+        self.delete_finished = threading.Event()
+
     async def delete_object(self, *, key: str) -> None:
         self.delete_calls.append(key)
-        await asyncio.Event().wait()
+
+        def blocking_delete() -> None:
+            self.delete_started.set()
+            try:
+                if not self.release_delete.wait(timeout=2):
+                    raise TimeoutError("test delete release was not signalled")
+                raise TimeoutError("provider delete timed out")
+            finally:
+                self.delete_finished.set()
+
+        await asyncio.to_thread(blocking_delete)
 
 
 def _claimed_item(
@@ -494,7 +617,27 @@ async def test_lost_lease_writeback_returns_lost_lease() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reconcile_once_claims_configured_batch_and_counts_results() -> None:
+async def test_delete_requires_current_live_lease_renewal() -> None:
+    item = _claimed_item()
+    repository = FakeRepository(writeback_results={"renew_lease_for_delete": False})
+    storage = FakeStorage(stats=[_stored_object(item), None])
+
+    result = await _reconciler(repository, storage).reconcile_item(item)
+
+    assert result is ReconcileResult.LOST_LEASE
+    assert repository.renew_calls == [
+        {
+            "intent_id": item.identity.intent_id,
+            "owner": "reconciler-a",
+            "lease_seconds": 0.5,
+        }
+    ]
+    assert storage.delete_calls == []
+    assert repository.cleaned_calls == []
+
+
+@pytest.mark.asyncio
+async def test_reconcile_once_claims_one_row_at_a_time_and_counts_results() -> None:
     item = _claimed_item()
     repository = FakeRepository(
         inspection=ReferenceInspection(ReferenceStatus.EXACT),
@@ -508,9 +651,45 @@ async def test_reconcile_once_claims_configured_batch_and_counts_results() -> No
 
     assert counts == Counter({ReconcileResult.REFERENCED: 1})
     assert repository.claim_calls == [
-        {"owner": "reconciler-a", "lease_seconds": 0.5, "batch_size": 7}
+        {"owner": "reconciler-a", "lease_seconds": 0.5, "batch_size": 1},
+        {"owner": "reconciler-a", "lease_seconds": 0.5, "batch_size": 1},
     ]
     assert storage.delete_calls == []
+
+
+@pytest.mark.asyncio
+async def test_slow_first_item_does_not_age_later_claim_before_delete() -> None:
+    items = [_claimed_item(), _claimed_item()]
+    repository = ExpiringBatchRepository(items)
+    storage = KeyedExactStorage(items)
+    reconciler = _reconciler(
+        repository,
+        storage,  # type: ignore[arg-type]
+        operation_timeout_seconds=0.01,
+    )
+    reconciler.batch_size = 2
+    reconciler.lease_seconds = 0.05
+    task = asyncio.create_task(reconciler.reconcile_once())
+    await asyncio.wait_for(repository.first_inspection_started.wait(), timeout=1)
+    first_deadline = repository.initial_deadlines[items[0].identity.intent_id]
+
+    remaining = max(0.0, first_deadline - time.monotonic())
+    await asyncio.sleep(remaining + 0.01)
+    repository.release_first_inspection.set()
+    counts = await task
+
+    second = items[1]
+    second_id = second.identity.intent_id
+    second_key = second.identity.object_key
+    assert counts == Counter(
+        {
+            ReconcileResult.LOST_LEASE: 1,
+            ReconcileResult.CLEANED: 1,
+        }
+    )
+    assert [call["batch_size"] for call in repository.claim_calls] == [1, 1]
+    assert repository.initial_deadlines[second_id] > first_deadline
+    assert storage.delete_started_at[second_key] < repository.initial_deadlines[second_id]
 
 
 @pytest.mark.asyncio
@@ -523,6 +702,7 @@ async def test_outer_cancellation_waits_for_delete_readback_before_propagating()
         storage,
         operation_timeout_seconds=1,
     )
+    reconciler.lease_seconds = 2
     task = asyncio.create_task(reconciler.reconcile_item(item))
 
     try:
@@ -535,7 +715,7 @@ async def test_outer_cancellation_waits_for_delete_readback_before_propagating()
         assert (
             await repository.claim_due(
                 owner="reconciler-b",
-                lease_seconds=0.5,
+                lease_seconds=2,
                 batch_size=1,
             )
             == []
@@ -549,6 +729,40 @@ async def test_outer_cancellation_waits_for_delete_readback_before_propagating()
         await task
     assert storage.stat_calls == [item.identity.object_key, item.identity.object_key]
     assert storage.delete_calls == [item.identity.object_key]
+    assert repository.cleaned_calls == [
+        {"intent_id": item.identity.intent_id, "owner": "reconciler-a"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_outer_cancel_across_timeout_waits_for_sync_delete_terminal_outcome() -> None:
+    item = _claimed_item()
+    repository = FakeRepository()
+    storage = BlockingThreadDeleteStorage(stored=_stored_object(item))
+    reconciler = _reconciler(
+        repository,
+        storage,
+        operation_timeout_seconds=0.01,
+    )
+    task = asyncio.create_task(reconciler.reconcile_item(item))
+    assert await asyncio.wait_for(asyncio.to_thread(storage.delete_started.wait), timeout=1)
+
+    task.cancel()
+    try:
+        await asyncio.sleep(0.03)
+        assert task.done() is False
+        assert storage.delete_finished.is_set() is False
+        assert repository.failed_calls == []
+        assert repository.cleaned_calls == []
+    finally:
+        storage.release_delete.set()
+        assert await asyncio.to_thread(storage.delete_finished.wait, 1)
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert storage.delete_calls == [item.identity.object_key]
+    assert storage.stat_calls == [item.identity.object_key, item.identity.object_key]
+    assert repository.failed_calls == []
     assert repository.cleaned_calls == [
         {"intent_id": item.identity.intent_id, "owner": "reconciler-a"}
     ]
@@ -578,7 +792,7 @@ async def test_delete_timeout_without_404_never_marks_cleaned_and_preserves_caus
     item = _claimed_item()
     repository = FakeRepository()
     stored = _stored_object(item)
-    storage = HangingDeleteStorage(stats=[stored, stored])
+    storage = ThreadTimeoutDeleteStorage(stats=[stored, stored])
     captured: list[BaseException] = []
     real_sanitizer = sanitize_object_write_error
 
@@ -588,11 +802,23 @@ async def test_delete_timeout_without_404_never_marks_cleaned_and_preserves_caus
 
     monkeypatch.setattr(reconciler_module, "sanitize_object_write_error", capture_error)
 
-    result = await _reconciler(
-        repository,
-        storage,
-        operation_timeout_seconds=0.01,
-    ).reconcile_item(item)
+    task = asyncio.create_task(
+        _reconciler(
+            repository,
+            storage,
+            operation_timeout_seconds=0.01,
+        ).reconcile_item(item)
+    )
+    assert await asyncio.to_thread(storage.delete_started.wait, 1)
+    try:
+        await asyncio.sleep(0.03)
+        assert task.done() is False
+        assert repository.failed_calls == []
+    finally:
+        storage.release_delete.set()
+        assert await asyncio.to_thread(storage.delete_finished.wait, 1)
+
+    result = await task
 
     assert result is ReconcileResult.FAILED
     assert storage.delete_calls == [item.identity.object_key]
