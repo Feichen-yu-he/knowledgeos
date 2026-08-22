@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.dependencies.auth import require_active_user
+from api.dependencies.auth import AUTHENTICATION_ERROR_DETAIL, require_active_user
 from api.schemas.document import (
     DeletedDocumentResponse,
     DocumentListResponse,
@@ -22,6 +22,7 @@ from clients.object_storage import (
 )
 from core.config import get_settings
 from modules.document.object_write_service import (
+    ObjectWriteAuthenticationError,
     ObjectWriteConflictError,
     ObjectWriteUnavailableError,
 )
@@ -86,6 +87,8 @@ async def post_knowledge_base_document(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role"
         ) from None
+    except ObjectWriteAuthenticationError:
+        raise _authentication_error() from None
     except DocumentValidationError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
@@ -190,6 +193,8 @@ async def post_document_version(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role"
         ) from None
+    except ObjectWriteAuthenticationError:
+        raise _authentication_error() from None
     except DocumentVersionConflictError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
     except DocumentValidationError as error:
@@ -238,3 +243,11 @@ async def delete_document_route(
 
 def _knowledge_base_not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Knowledge base not found")
+
+
+def _authentication_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=AUTHENTICATION_ERROR_DETAIL,
+        headers={"WWW-Authenticate": "Bearer"},
+    )

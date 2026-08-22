@@ -411,6 +411,43 @@ def test_compose_runs_object_write_reconciliation_as_an_independent_api_image_pr
     assert service["environment"] == expected_environment
 
 
+def test_compose_gives_api_and_reconciler_the_same_object_write_safety_settings() -> None:
+    compose = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+    api_environment = compose["services"]["api"]["environment"]
+    reconciler_environment = compose["services"]["object-write-reconciler"]["environment"]
+    shared_setting_names = {
+        "OBJECT_WRITE_RECONCILER_POLL_SECONDS",
+        "OBJECT_WRITE_RECONCILER_BATCH_SIZE",
+        "OBJECT_WRITE_RECONCILER_LEASE_SECONDS",
+        "OBJECT_WRITE_RECONCILER_GRACE_SECONDS",
+        "OBJECT_WRITE_RECONCILER_RETRY_BASE_SECONDS",
+        "OBJECT_WRITE_RECONCILER_RETRY_MAX_SECONDS",
+        "OBJECT_WRITE_RECONCILER_MAX_FAILURES",
+        "OBJECT_STORAGE_OPERATION_TIMEOUT_SECONDS",
+        "OBJECT_WRITE_RECONCILER_WRITEBACK_MARGIN_SECONDS",
+    }
+
+    assert {name: api_environment.get(name) for name in shared_setting_names} == {
+        name: reconciler_environment[name] for name in shared_setting_names
+    }
+
+    api_settings = Settings(
+        **{
+            name.lower(): api_environment[name].removeprefix("${").split(":-", 1)[1][:-1]
+            for name in shared_setting_names
+        }
+    )
+    reconciler_settings = Settings(
+        **{
+            name.lower(): reconciler_environment[name].removeprefix("${").split(":-", 1)[1][:-1]
+            for name in shared_setting_names
+        }
+    )
+    assert api_settings.model_dump(include={name.lower() for name in shared_setting_names}) == (
+        reconciler_settings.model_dump(include={name.lower() for name in shared_setting_names})
+    )
+
+
 def test_isolated_compose_keeps_image_data_paths_on_tmpfs() -> None:
     compose = yaml.safe_load(TEST_COMPOSE_PATH.read_text(encoding="utf-8"))
 

@@ -8,7 +8,7 @@ import importlib.util
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -37,6 +37,7 @@ from clients.object_storage import (
     StoredObject,
 )
 from core.config import Settings
+from modules.document import object_write_service
 from modules.document.models import Document, DocumentStatus
 from modules.document.object_write import DocumentObjectWriteIntent, ObjectWriteState
 from modules.document.object_write_reconciler import (
@@ -88,6 +89,37 @@ class RealDatabase:
     session_factory: async_sessionmaker[AsyncSession]
     current_user: CurrentUser
     knowledge_base_id: UUID
+
+
+class BlockingObjectWriteStorage:
+    def __init__(self) -> None:
+        self.put_started = asyncio.Event()
+        self.release_put = asyncio.Event()
+        self.delete_calls: list[str] = []
+
+    async def put_bytes_if_absent(
+        self,
+        *,
+        key: str,
+        content: bytes,
+        content_type: str,
+        checksum_sha256: str,
+    ) -> StoredObject:
+        del key, content_type
+        self.put_started.set()
+        await self.release_put.wait()
+        return StoredObject(
+            content_length=len(content),
+            etag="late-put",
+            checksum_sha256=checksum_sha256,
+        )
+
+    async def stat_object(self, *, key: str) -> StoredObject | None:
+        del key
+        return None
+
+    async def delete_object(self, *, key: str) -> None:
+        self.delete_calls.append(key)
 
 
 def _raw_object_storage_client(settings: Settings) -> Any:
@@ -428,6 +460,168 @@ async def test_real_initial_and_version_uploads_finish_with_referenced_intents(
         *(real_object_storage.storage.stat_object(key=intent.object_key) for intent in intents)
     )
     assert all(stored is not None for stored in stored_objects)
+
+
+@pytest.mark.asyncio
+async def test_real_writer_lease_fences_reconciler_when_put_crosses_grace(
+    real_database: RealDatabase,
+) -> None:
+    storage = BlockingObjectWriteStorage()
+    upload = _upload("late-writer.txt", b"late writer still owns the mutation")
+    async with real_database.session_factory() as request_session:
+        upload_task = asyncio.create_task(
+            upload_document(
+                request_session,
+                current_user=real_database.current_user,
+                knowledge_base_id=real_database.knowledge_base_id,
+                upload=upload,
+                object_storage=storage,  # type: ignore[arg-type]
+                security_level=1,
+                owner=None,
+                effective_date=None,
+                expiry_date=None,
+                session_factory=real_database.session_factory,
+            )
+        )
+        await asyncio.wait_for(storage.put_started.wait(), timeout=5)
+        async with real_database.session_factory.begin() as session:
+            intent = await session.scalar(
+                select(DocumentObjectWriteIntent).where(
+                    DocumentObjectWriteIntent.tenant_id
+                    == real_database.current_user.auth.tenant_id,
+                    DocumentObjectWriteIntent.state == ObjectWriteState.RESERVED,
+                )
+            )
+            assert intent is not None
+            intent_id = intent.id
+            writer_owner = intent.lease_owner
+            writer_expiry = intent.lease_expires_at
+            authoritative_past = func.clock_timestamp() - sa.text("INTERVAL '1 second'")
+            intent.cleanup_after = authoritative_past
+            intent.next_attempt_at = authoritative_past
+
+        claimed = await PostgresObjectWriteRepository(real_database.session_factory).claim_due(
+            owner="grace-crossing-reconciler", lease_seconds=30, batch_size=1
+        )
+        storage.release_put.set()
+        outcome = (await asyncio.gather(upload_task, return_exceptions=True))[0]
+
+    assert writer_owner == f"api-writer:{intent_id}"
+    assert writer_expiry is not None
+    assert claimed == []
+    assert not isinstance(outcome, BaseException)
+    async with real_database.session_factory() as session:
+        persisted = await session.get(DocumentObjectWriteIntent, intent_id)
+    assert persisted is not None
+    assert persisted.state is ObjectWriteState.REFERENCED
+    assert persisted.lease_owner is persisted.lease_expires_at is None
+    assert storage.delete_calls == []
+
+
+@pytest.mark.asyncio
+async def test_real_expired_writer_lease_is_recoverable_after_request_crash(
+    real_database: RealDatabase,
+) -> None:
+    upload = _upload("crashed-writer.txt", b"crashed before put")
+    async with real_database.session_factory() as session:
+        reservation = await reserve_initial_write(
+            session,
+            current_user=real_database.current_user,
+            knowledge_base_id=real_database.knowledge_base_id,
+            upload=upload,
+            security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
+        )
+        await object_write_service._acquire_writer_lease(
+            session,
+            session_factory=real_database.session_factory,
+            identity=reservation.identity,
+            owner=f"api-writer:{reservation.identity.intent_id}",
+            lease_seconds=0.2,
+        )
+    authoritative_past = func.clock_timestamp() - sa.text("INTERVAL '1 second'")
+    async with real_database.session_factory.begin() as session:
+        await session.execute(
+            update(DocumentObjectWriteIntent)
+            .where(DocumentObjectWriteIntent.id == reservation.identity.intent_id)
+            .values(cleanup_after=authoritative_past, next_attempt_at=authoritative_past)
+        )
+        lease_expires_at = await session.scalar(
+            select(DocumentObjectWriteIntent.lease_expires_at).where(
+                DocumentObjectWriteIntent.id == reservation.identity.intent_id
+            )
+        )
+    assert lease_expires_at is not None
+    repository = PostgresObjectWriteRepository(real_database.session_factory)
+
+    assert await repository.claim_due(owner="before-expiry", lease_seconds=30, batch_size=1) == []
+    await _wait_for_database_clock(
+        real_database.session_factory,
+        boundary=lease_expires_at,
+    )
+    claimed = await repository.claim_due(
+        owner="after-expiry",
+        lease_seconds=30,
+        batch_size=1,
+    )
+
+    assert [item.identity.intent_id for item in claimed] == [reservation.identity.intent_id]
+
+
+@pytest.mark.asyncio
+async def test_real_ambiguous_cleanup_boundary_ignores_host_database_clock_skew(
+    real_database: RealDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SkewedHostDateTime:
+        @classmethod
+        def now(cls, _timezone: object) -> datetime:
+            return datetime(2099, 1, 1, tzinfo=UTC)
+
+    upload = _upload("clock-skew.txt", b"database clock owns cleanup safety")
+    async with real_database.session_factory() as session:
+        reservation = await reserve_initial_write(
+            session,
+            current_user=real_database.current_user,
+            knowledge_base_id=real_database.knowledge_base_id,
+            upload=upload,
+            security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
+        )
+    async with real_database.session_factory.begin() as session:
+        await session.execute(
+            update(DocumentObjectWriteIntent)
+            .where(DocumentObjectWriteIntent.id == reservation.identity.intent_id)
+            .values(
+                state=ObjectWriteState.OBJECT_VERIFIED,
+                object_verified_at=func.clock_timestamp(),
+            )
+        )
+    monkeypatch.setattr(object_write_service, "datetime", SkewedHostDateTime)
+
+    result = await object_write_service.readback_finalized_write(
+        session_factory=real_database.session_factory,
+        identity=reservation.identity,
+    )
+
+    assert result is None
+    async with real_database.session_factory() as session:
+        cleanup_after, database_now = (
+            await session.execute(
+                select(
+                    DocumentObjectWriteIntent.cleanup_after,
+                    func.clock_timestamp(),
+                ).where(DocumentObjectWriteIntent.id == reservation.identity.intent_id)
+            )
+        ).one()
+    configured_grace = Settings().object_write_reconciler_grace_seconds
+    assert cleanup_after is not None
+    remaining = cleanup_after - database_now
+    assert configured_grace - 5 <= remaining.total_seconds() <= configured_grace
 
 
 @pytest.mark.asyncio

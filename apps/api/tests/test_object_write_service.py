@@ -45,6 +45,31 @@ _SOURCE_DOCUMENT_ID = _id(5)
 _DATABASE_GRACE_BOUNDARY = datetime(2026, 8, 22, 12, 10, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _stub_writer_fence_for_existing_orchestration_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modules.document import object_write_service
+
+    async def acquire_writer_lease(*_: Any, **__: Any) -> None:
+        return None
+
+    async def require_live_uploader_authority(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(
+        object_write_service,
+        "_acquire_writer_lease",
+        acquire_writer_lease,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        object_write_service,
+        "_require_live_uploader_authority",
+        require_live_uploader_authority,
+    )
+
+
 def _upload() -> ValidatedUpload:
     return ValidatedUpload(
         original_filename="handbook.txt",
@@ -249,6 +274,7 @@ class MemorySession:
         self.commit_calls = 0
         self.rollback_calls = 0
         self.info: dict[str, Any] = {}
+        self.clock_offsets: list[timedelta] = []
 
     async def __aenter__(self) -> MemorySession:
         return self
@@ -264,6 +290,10 @@ class MemorySession:
     async def scalar(self, statement: Any) -> Any:
         if self.get_error is not None:
             raise self.get_error
+        clock_offset = _clock_offset(statement)
+        if clock_offset is not None:
+            self.clock_offsets.append(clock_offset)
+            return _DATABASE_GRACE_BOUNDARY
         entity = statement.column_descriptions[0].get("entity")
         if entity is DocumentObjectWriteIntent:
             return next(
@@ -1188,6 +1218,39 @@ async def test_cleanup_transition_commit_is_verified_after_ambiguous_error() -> 
     assert intent.state is ObjectWriteState.CLEANUP_PENDING
     assert transition_session.rollback_calls == 1
     assert factory.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_finalization_cleanup_uses_database_clock_despite_host_skew(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modules.document import object_write_service
+
+    class SkewedHostDateTime:
+        @classmethod
+        def now(cls, _timezone: object) -> datetime:
+            return datetime(2099, 1, 1, tzinfo=UTC)
+
+    reservation = _reservation()
+    identity = reservation.identity
+    intent = _intent(identity, state=ObjectWriteState.OBJECT_VERIFIED)
+    session = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+    monkeypatch.setattr(object_write_service, "datetime", SkewedHostDateTime)
+    monkeypatch.setattr(
+        object_write_service,
+        "get_settings",
+        lambda: SimpleNamespace(object_write_reconciler_grace_seconds=321),
+    )
+
+    result = await readback_finalized_write(
+        session_factory=MemorySessionFactory(session),  # type: ignore[arg-type]
+        identity=identity,
+    )
+
+    assert result is None
+    assert intent.cleanup_after == _DATABASE_GRACE_BOUNDARY
+    assert intent.next_attempt_at == _DATABASE_GRACE_BOUNDARY
+    assert session.clock_offsets == [timedelta(seconds=321)]
 
 
 @pytest.mark.asyncio

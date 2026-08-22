@@ -112,6 +112,25 @@ def test_object_write_settings_require_safe_lease() -> None:
         )
 
 
+def test_object_write_lease_covers_delete_head_and_writeback_budget() -> None:
+    with pytest.raises(ValueError, match="object write reconciler lease"):
+        Settings(
+            object_write_reconciler_lease_seconds=24,
+            object_storage_operation_timeout_seconds=10,
+            object_write_reconciler_writeback_margin_seconds=5,
+        )
+
+
+def test_object_write_grace_covers_the_maximum_inflight_writer_budget() -> None:
+    with pytest.raises(ValueError, match="object write reconciler grace"):
+        Settings(
+            object_write_reconciler_grace_seconds=60,
+            object_write_reconciler_lease_seconds=70,
+            object_storage_operation_timeout_seconds=30,
+            object_write_reconciler_writeback_margin_seconds=5,
+        )
+
+
 def test_object_write_retry_bounds_are_validated() -> None:
     with pytest.raises(ValueError, match="object write reconciler retry base"):
         Settings(

@@ -810,6 +810,91 @@ async def test_version_upload_releases_family_lock_before_object_put(
     assert storage.delete_calls == []
 
 
+@pytest.mark.parametrize(
+    ("revocation", "expected_status", "expected_detail"),
+    [
+        ("disable_user", 401, "Authentication required"),
+        ("downgrade_membership", 403, "Insufficient role"),
+        ("remove_membership", 404, "Knowledge base not found"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_upload_rechecks_live_uploader_authority_after_object_put(
+    knowledge_base_client: AsyncClient,
+    knowledge_base_test_data: KnowledgeBaseTestData,
+    revocation: str,
+    expected_status: int,
+    expected_detail: str,
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    storage = _BlockingObjectStorage()
+    app.dependency_overrides[get_object_storage_client] = lambda: storage
+    filename = f"revoked-{revocation}.txt"
+    upload_task = asyncio.create_task(
+        knowledge_base_client.post(
+            f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/documents",
+            files={"file": (filename, b"authorization changed", "text/plain")},
+        )
+    )
+    try:
+        await asyncio.wait_for(storage.put_started.wait(), timeout=5)
+        async with AsyncSessionLocal.begin() as session:
+            if revocation == "disable_user":
+                user = await session.get(User, knowledge_base_test_data.admin_user_id)
+                assert user is not None
+                user.status = UserStatus.DISABLED
+            else:
+                await session.execute(
+                    delete(UserRole).where(
+                        UserRole.tenant_id == knowledge_base_test_data.tenant_id,
+                        UserRole.user_id == knowledge_base_test_data.admin_user_id,
+                    )
+                )
+                membership = await session.scalar(
+                    select(KnowledgeBaseMember).where(
+                        KnowledgeBaseMember.tenant_id == knowledge_base_test_data.tenant_id,
+                        KnowledgeBaseMember.knowledge_base_id
+                        == knowledge_base_test_data.admin_knowledge_base_id,
+                        KnowledgeBaseMember.user_id == knowledge_base_test_data.admin_user_id,
+                    )
+                )
+                assert membership is not None
+                if revocation == "downgrade_membership":
+                    membership.member_role = KnowledgeBaseMemberRole.VIEWER
+                else:
+                    await session.delete(membership)
+    finally:
+        storage.release_put.set()
+        app.dependency_overrides.pop(get_object_storage_client, None)
+
+    response = await upload_task
+
+    assert response.status_code == expected_status
+    assert response.json() == {"detail": expected_detail}
+    assert storage.delete_calls == []
+    async with AsyncSessionLocal() as session:
+        intent = await session.scalar(
+            select(DocumentObjectWriteIntent).where(
+                DocumentObjectWriteIntent.tenant_id == knowledge_base_test_data.tenant_id,
+                DocumentObjectWriteIntent.knowledge_base_id
+                == knowledge_base_test_data.admin_knowledge_base_id,
+                DocumentObjectWriteIntent.state == ObjectWriteState.CLEANUP_PENDING,
+            )
+        )
+        document = await session.scalar(
+            select(Document).where(
+                Document.tenant_id == knowledge_base_test_data.tenant_id,
+                Document.original_filename == filename,
+            )
+        )
+    assert intent is not None and intent.cleanup_after is not None
+    assert document is None
+
+
 @pytest.mark.asyncio
 async def test_document_upload_persists_minio_object_document_and_ingestion_job(
     knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData

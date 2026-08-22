@@ -97,14 +97,18 @@ class Settings(BaseSettings):
             )
         if self.ingestion_outbox_retry_base_seconds > self.ingestion_outbox_retry_max_seconds:
             raise ValueError("ingestion outbox retry base must not exceed retry max")
-        if (
-            self.object_write_reconciler_lease_seconds
-            < self.object_storage_operation_timeout_seconds
+        object_write_operation_budget = (
+            2 * self.object_storage_operation_timeout_seconds
             + self.object_write_reconciler_writeback_margin_seconds
-        ):
+        )
+        if self.object_write_reconciler_lease_seconds < object_write_operation_budget:
             raise ValueError(
-                "object write reconciler lease must exceed object storage timeout by the "
+                "object write reconciler lease must cover delete, readback, and the "
                 "writeback margin"
+            )
+        if self.object_write_reconciler_grace_seconds < object_write_operation_budget:
+            raise ValueError(
+                "object write reconciler grace must cover the maximum in-flight writer budget"
             )
         if (
             self.object_write_reconciler_retry_base_seconds

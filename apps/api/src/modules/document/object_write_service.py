@@ -23,6 +23,7 @@ from modules.document.object_write import (
     ObjectWriteState,
 )
 from modules.identity.auth_service import CurrentUser
+from modules.identity.models import Role, RoleStatus, User, UserRole, UserStatus
 from modules.ingestion.models import IngestionJob, IngestionJobStatus, IngestionJobType
 from modules.ingestion.outbox import (
     INGESTION_EVENT_VERSION,
@@ -37,10 +38,12 @@ from modules.knowledge_base.models import (
     KnowledgeBaseStatus,
 )
 from modules.knowledge_base.service import (
+    TENANT_MANAGER_ROLE_CODES,
     KnowledgeBaseForbiddenError,
     KnowledgeBaseNotFoundError,
     has_tenant_management_role,
 )
+from modules.tenant.models import Tenant, TenantStatus
 
 if TYPE_CHECKING:
     from modules.document.service import ValidatedUpload
@@ -55,6 +58,10 @@ class ObjectWriteUnavailableError(RuntimeError):
 
 class ObjectWriteConflictError(ValueError):
     """The family or immutable destination conflicts with this reservation."""
+
+
+class ObjectWriteAuthenticationError(PermissionError):
+    """The reservation's binding uploader is no longer authenticated."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +254,15 @@ async def write_and_finalize(
 ) -> FinalizedObjectWrite:
     """Write outside row locks and atomically finalize all authoritative database facts."""
     identity = reservation.identity
+    settings = get_settings()
+    requested_writer_owner = f"api-writer:{identity.intent_id}"
+    writer_owner = await _acquire_writer_lease(
+        session,
+        session_factory=session_factory,
+        identity=identity,
+        owner=requested_writer_owner,
+        lease_seconds=settings.object_write_reconciler_lease_seconds,
+    )
     try:
         stored = await object_storage.put_bytes_if_absent(
             key=identity.object_key,
@@ -260,6 +276,12 @@ async def write_and_finalize(
         except ObjectStorageError:
             raise ObjectWriteUnavailableError("Object storage is unavailable") from None
         if stored is None:
+            await _release_writer_lease_after_absent_put(
+                session,
+                session_factory=session_factory,
+                identity=identity,
+                writer_owner=writer_owner,
+            )
             raise ObjectWriteUnavailableError("Object storage is unavailable") from None
 
     if not _stored_object_matches(stored, identity=identity):
@@ -267,6 +289,7 @@ async def write_and_finalize(
             session_factory=session_factory,
             identity=identity,
             reason="immutable object identity mismatch",
+            writer_owner=writer_owner,
         )
         raise ObjectWriteConflictError("Document object already exists with different content")
 
@@ -274,6 +297,7 @@ async def write_and_finalize(
         session,
         session_factory=session_factory,
         identity=identity,
+        writer_owner=writer_owner,
     )
 
     try:
@@ -293,7 +317,15 @@ async def write_and_finalize(
             raise error from None
         if readback is not None:
             return readback
-        if isinstance(error, ObjectWriteConflictError):
+        if isinstance(
+            error,
+            (
+                ObjectWriteAuthenticationError,
+                ObjectWriteConflictError,
+                KnowledgeBaseForbiddenError,
+                KnowledgeBaseNotFoundError,
+            ),
+        ):
             raise error
         raise ObjectWriteUnavailableError("Document write outcome is unavailable") from None
     return finalized
@@ -334,7 +366,6 @@ async def readback_finalized_write(
                 return FinalizedObjectWrite(document=document, ingestion_job=job)
 
             if intent is not None:
-                now = datetime.now(UTC)
                 business_facts_absent = document is None and job is None and outbox is None
                 transition_matches: Callable[[DocumentObjectWriteIntent], bool]
                 if (
@@ -348,8 +379,9 @@ async def readback_finalized_write(
                     }
                 ):
                     reason = "finalization facts absent after ambiguous outcome"
-                    cleanup_after = now + timedelta(
-                        seconds=get_settings().object_write_reconciler_grace_seconds
+                    cleanup_after = await _database_grace_boundary(
+                        session,
+                        existing_boundary=intent.cleanup_after,
                     )
                     intent.state = ObjectWriteState.CLEANUP_PENDING
                     intent.referenced_at = None
@@ -372,6 +404,7 @@ async def readback_finalized_write(
 
                     transition_matches = cleanup_transition_matches
                 else:
+                    now = datetime.now(UTC)
                     reason = "partial or mismatched finalization facts"
                     intent.state = ObjectWriteState.MANUAL_REVIEW
                     intent.referenced_at = None
@@ -425,17 +458,12 @@ async def _prepare_finalized_write(
     ):
         raise ObjectWriteConflictError("Document write reservation is not eligible")
 
-    knowledge_base = await session.scalar(
-        select(KnowledgeBase)
-        .where(
-            KnowledgeBase.id == identity.knowledge_base_id,
-            KnowledgeBase.tenant_id == identity.tenant_id,
-            KnowledgeBase.status != KnowledgeBaseStatus.DELETED,
-        )
-        .with_for_update()
+    await _require_live_uploader_authority(
+        session,
+        tenant_id=identity.tenant_id,
+        user_id=reservation.created_by_user_id,
+        knowledge_base_id=identity.knowledge_base_id,
     )
-    if knowledge_base is None:
-        raise ObjectWriteConflictError("Knowledge base is no longer available")
 
     if identity.source_document_id is not None:
         source = await session.scalar(
@@ -530,6 +558,7 @@ async def _mark_object_verified(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     identity: ObjectWriteIdentity,
+    writer_owner: str | None = None,
 ) -> None:
     intent = await session.scalar(
         select(DocumentObjectWriteIntent)
@@ -542,8 +571,11 @@ async def _mark_object_verified(
     if (
         intent is None
         or not _intent_matches(intent, identity)
-        or intent.lease_owner is not None
-        or intent.lease_expires_at is not None
+        or not await _writer_lease_allows_transition(
+            session,
+            intent=intent,
+            writer_owner=writer_owner,
+        )
         or intent.cleanup_after is None
         or intent.next_attempt_at != intent.cleanup_after
         or intent.state not in {ObjectWriteState.RESERVED, ObjectWriteState.OBJECT_VERIFIED}
@@ -554,6 +586,8 @@ async def _mark_object_verified(
         intent.state = ObjectWriteState.OBJECT_VERIFIED
         intent.object_verified_at = datetime.now(UTC)
         intent.last_error = None
+    intent.lease_owner = None
+    intent.lease_expires_at = None
     grace_boundary = intent.cleanup_after
     try:
         await session.commit()
@@ -631,11 +665,157 @@ async def _read_intent(
         raise ObjectWriteUnavailableError("Authoritative intent readback is unavailable") from None
 
 
+async def _acquire_writer_lease(
+    session: AsyncSession,
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    identity: ObjectWriteIdentity,
+    owner: str,
+    lease_seconds: float,
+) -> str:
+    """Fence the immediately following PUT with a PostgreSQL-authoritative lease."""
+    intent = await session.scalar(
+        select(DocumentObjectWriteIntent)
+        .where(
+            DocumentObjectWriteIntent.id == identity.intent_id,
+            DocumentObjectWriteIntent.tenant_id == identity.tenant_id,
+        )
+        .with_for_update()
+    )
+    lease_expires_at = await session.scalar(
+        select(
+            cast(func.clock_timestamp(), DateTime(timezone=True)) + timedelta(seconds=lease_seconds)
+        )
+    )
+    if (
+        intent is None
+        or lease_expires_at is None
+        or not _intent_matches(intent, identity)
+        or intent.state is not ObjectWriteState.RESERVED
+        or not _intent_is_unleased(intent)
+        or intent.cleanup_after is None
+        or intent.next_attempt_at != intent.cleanup_after
+    ):
+        await _best_effort_rollback(session)
+        raise ObjectWriteConflictError("Document write reservation is not eligible")
+    intent.lease_owner = owner
+    intent.lease_expires_at = lease_expires_at
+    try:
+        await session.commit()
+    except BaseException as error:
+        await _best_effort_rollback(session)
+        try:
+            persisted, lease_is_live = await _read_writer_lease(
+                session_factory=session_factory,
+                identity=identity,
+            )
+        except ObjectWriteUnavailableError:
+            if isinstance(error, asyncio.CancelledError):
+                raise error from None
+            raise
+        if isinstance(error, asyncio.CancelledError):
+            raise error from None
+        if (
+            persisted is not None
+            and lease_is_live
+            and _intent_matches(persisted, identity)
+            and persisted.state is ObjectWriteState.RESERVED
+            and persisted.lease_owner == owner
+            and persisted.lease_expires_at == lease_expires_at
+        ):
+            return owner
+        raise ObjectWriteUnavailableError("Writer lease outcome is unavailable") from None
+    return owner
+
+
+async def _read_writer_lease(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    identity: ObjectWriteIdentity,
+) -> tuple[DocumentObjectWriteIntent | None, bool]:
+    try:
+        async with session_factory() as session:
+            intent = await session.get(DocumentObjectWriteIntent, identity.intent_id)
+            database_now = await session.scalar(
+                select(cast(func.clock_timestamp(), DateTime(timezone=True)))
+            )
+        return (
+            intent,
+            bool(
+                intent is not None
+                and database_now is not None
+                and intent.lease_expires_at is not None
+                and intent.lease_expires_at > database_now
+            ),
+        )
+    except Exception:
+        raise ObjectWriteUnavailableError("Writer lease readback is unavailable") from None
+
+
+async def _release_writer_lease_after_absent_put(
+    session: AsyncSession,
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    identity: ObjectWriteIdentity,
+    writer_owner: str | None,
+) -> None:
+    if writer_owner is None:
+        return
+    intent = await session.scalar(
+        select(DocumentObjectWriteIntent)
+        .where(
+            DocumentObjectWriteIntent.id == identity.intent_id,
+            DocumentObjectWriteIntent.tenant_id == identity.tenant_id,
+        )
+        .with_for_update()
+    )
+    if (
+        intent is None
+        or not _intent_matches(intent, identity)
+        or intent.state is not ObjectWriteState.RESERVED
+        or intent.lease_owner != writer_owner
+    ):
+        await _best_effort_rollback(session)
+        raise ObjectWriteUnavailableError("Writer lease release is unavailable")
+    intent.lease_owner = None
+    intent.lease_expires_at = None
+    await _commit_intent_transition(
+        session,
+        session_factory=session_factory,
+        identity=identity,
+        transition_matches=lambda persisted: (
+            persisted.state is ObjectWriteState.RESERVED
+            and persisted.lease_owner is None
+            and persisted.lease_expires_at is None
+        ),
+    )
+
+
+async def _writer_lease_allows_transition(
+    session: AsyncSession,
+    *,
+    intent: DocumentObjectWriteIntent,
+    writer_owner: str | None,
+) -> bool:
+    if writer_owner is None:
+        return _intent_is_unleased(intent)
+    database_now = await session.scalar(
+        select(cast(func.clock_timestamp(), DateTime(timezone=True)))
+    )
+    return bool(
+        database_now is not None
+        and intent.lease_owner == writer_owner
+        and intent.lease_expires_at is not None
+        and intent.lease_expires_at > database_now
+    )
+
+
 async def _record_manual_review(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     identity: ObjectWriteIdentity,
     reason: str,
+    writer_owner: str | None = None,
 ) -> None:
     try:
         async with session_factory() as session:
@@ -649,10 +829,12 @@ async def _record_manual_review(
             )
             if intent is None or not _intent_matches(intent, identity):
                 return
-            if not _intent_is_unleased(intent):
+            if writer_owner is None and not _intent_is_unleased(intent):
                 raise ObjectWriteUnavailableError(
                     "Object conflict writeback is leased by the reconciler"
                 )
+            if writer_owner is not None and intent.lease_owner != writer_owner:
+                raise ObjectWriteUnavailableError("Object conflict writeback lost the writer lease")
             reason = reason[:1000]
             completed_at = datetime.now(UTC)
             intent.state = ObjectWriteState.MANUAL_REVIEW
@@ -660,6 +842,8 @@ async def _record_manual_review(
             intent.cleanup_after = None
             intent.completed_at = completed_at
             intent.last_error = reason
+            intent.lease_owner = None
+            intent.lease_expires_at = None
             await _commit_intent_transition(
                 session,
                 session_factory=session_factory,
@@ -674,6 +858,93 @@ async def _record_manual_review(
             )
     except Exception:
         raise ObjectWriteUnavailableError("Object conflict writeback is unavailable") from None
+
+
+async def _require_live_uploader_authority(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    user_id: UUID,
+    knowledge_base_id: UUID,
+) -> KnowledgeBase:
+    user = await session.scalar(
+        select(User)
+        .where(User.id == user_id, User.tenant_id == tenant_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    tenant = await session.scalar(
+        select(Tenant)
+        .where(Tenant.id == tenant_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if (
+        user is None
+        or user.status is not UserStatus.ACTIVE
+        or tenant is None
+        or tenant.status is not TenantStatus.ACTIVE
+    ):
+        raise ObjectWriteAuthenticationError
+
+    knowledge_base = await session.scalar(
+        select(KnowledgeBase)
+        .where(
+            KnowledgeBase.id == knowledge_base_id,
+            KnowledgeBase.tenant_id == tenant_id,
+            KnowledgeBase.status != KnowledgeBaseStatus.DELETED,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if knowledge_base is None:
+        raise KnowledgeBaseNotFoundError
+
+    user_roles = list(
+        (
+            await session.scalars(
+                select(UserRole)
+                .where(UserRole.tenant_id == tenant_id, UserRole.user_id == user_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    role_codes: set[str] = set()
+    if user_roles:
+        roles = list(
+            (
+                await session.scalars(
+                    select(Role)
+                    .where(
+                        Role.tenant_id == tenant_id,
+                        Role.id.in_([assignment.role_id for assignment in user_roles]),
+                        Role.status == RoleStatus.ACTIVE,
+                    )
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        )
+        role_codes = {role.code for role in roles}
+    if not TENANT_MANAGER_ROLE_CODES.isdisjoint(role_codes):
+        return knowledge_base
+
+    membership = await session.scalar(
+        select(KnowledgeBaseMember)
+        .where(
+            KnowledgeBaseMember.tenant_id == tenant_id,
+            KnowledgeBaseMember.knowledge_base_id == knowledge_base_id,
+            KnowledgeBaseMember.user_id == user_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if membership is None:
+        raise KnowledgeBaseNotFoundError
+    if membership.member_role not in _UPLOAD_MEMBER_ROLES:
+        raise KnowledgeBaseForbiddenError
+    return knowledge_base
 
 
 async def _get_uploadable_knowledge_base(
@@ -740,15 +1011,25 @@ def _new_identity(
 
 
 async def _reservation_grace_boundary(session: AsyncSession) -> datetime:
+    return await _database_grace_boundary(session)
+
+
+async def _database_grace_boundary(
+    session: AsyncSession,
+    *,
+    existing_boundary: datetime | None = None,
+) -> datetime:
     grace_seconds = get_settings().object_write_reconciler_grace_seconds
-    boundary = await session.scalar(
+    candidate = await session.scalar(
         select(
             cast(func.clock_timestamp(), DateTime(timezone=True)) + timedelta(seconds=grace_seconds)
         )
     )
-    if boundary is None:
+    if candidate is None:
         raise ObjectWriteUnavailableError("Document reservation clock is unavailable")
-    return boundary
+    if existing_boundary is not None and existing_boundary > candidate:
+        return existing_boundary
+    return candidate
 
 
 def _new_intent(
