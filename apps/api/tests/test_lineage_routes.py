@@ -43,7 +43,7 @@ class LineageTestData:
 
 
 @pytest_asyncio.fixture
-async def lineage_test_data(isolated_infrastructure: None) -> LineageTestData:
+async def lineage_test_data(isolated_database_url: str) -> LineageTestData:
     try:
         async with AsyncSessionLocal() as probe_session:
             await probe_session.execute(select(1))

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# This runner only starts the no-volume services in docker-compose.test.yml. It never calls
+# This runner only starts tmpfs-backed services in docker-compose.test.yml. It never calls
 # `down -v`, and it never names or joins the development Compose project.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 compose_dir="$repo_root/infra/compose"
@@ -12,9 +12,38 @@ if [[ ! -f "$test_env" ]]; then
   exit 2
 fi
 
+volumes_before="$(docker volume ls --quiet | LC_ALL=C sort)"
+
 cleanup() {
+  original_status=$?
+  trap - EXIT
+  set +e
   docker compose --project-name knowledgeos-api-test --env-file "$test_env" \
     -f "$compose_dir/docker-compose.test.yml" down --remove-orphans
+  cleanup_status=$?
+
+  volumes_after="$(docker volume ls --quiet | LC_ALL=C sort)"
+  volume_snapshot_status=$?
+  if (( volume_snapshot_status != 0 )); then
+    echo "Unable to verify Docker volumes after isolated integration cleanup." >&2
+    cleanup_status=1
+  else
+    new_volumes="$(
+      comm -13 \
+        <(printf '%s\n' "$volumes_before") \
+        <(printf '%s\n' "$volumes_after")
+    )"
+    if [[ -n "$new_volumes" ]]; then
+      echo "Isolated integration run created Docker volume(s):" >&2
+      printf '%s\n' "$new_volumes" >&2
+      cleanup_status=1
+    fi
+  fi
+
+  if (( original_status != 0 )); then
+    exit "$original_status"
+  fi
+  exit "$cleanup_status"
 }
 trap cleanup EXIT
 

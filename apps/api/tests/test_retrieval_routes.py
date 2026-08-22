@@ -49,7 +49,7 @@ class RetrievalTestData:
 
 
 @pytest_asyncio.fixture
-async def retrieval_test_data(isolated_infrastructure: None) -> RetrievalTestData:
+async def retrieval_test_data(isolated_database_url: str) -> RetrievalTestData:
     try:
         async with AsyncSessionLocal() as probe_session:
             await probe_session.execute(select(1))

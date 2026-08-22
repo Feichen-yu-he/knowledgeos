@@ -25,6 +25,7 @@ ACTIVE_JOB_MIGRATION_PATH = (
     / "apps/api/src/migrations/versions/20260821_0011_ingestion_job_active_unique.py"
 )
 COMPOSE_PATH = REPOSITORY_ROOT / "infra/compose/docker-compose.yml"
+TEST_COMPOSE_PATH = REPOSITORY_ROOT / "infra/compose/docker-compose.test.yml"
 
 
 def _load_migration(
@@ -408,3 +409,18 @@ def test_compose_runs_object_write_reconciliation_as_an_independent_api_image_pr
         ),
     }
     assert service["environment"] == expected_environment
+
+
+def test_isolated_compose_keeps_image_data_paths_on_tmpfs() -> None:
+    compose = yaml.safe_load(TEST_COMPOSE_PATH.read_text(encoding="utf-8"))
+
+    expected_mounts = {
+        "postgres": [{"type": "tmpfs", "target": "/var/lib/postgresql/data"}],
+        "redis": [{"type": "tmpfs", "target": "/data"}],
+        "minio": [{"type": "tmpfs", "target": "/data"}],
+        "qdrant": [{"type": "tmpfs", "target": "/qdrant/storage"}],
+    }
+    for service_name, mounts in expected_mounts.items():
+        assert compose["services"][service_name]["volumes"] == mounts
+        assert "tmpfs" not in compose["services"][service_name]
+    assert "volumes" not in compose

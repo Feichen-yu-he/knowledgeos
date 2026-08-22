@@ -2,6 +2,9 @@ import os
 from uuid import uuid4
 
 import pytest
+import sqlalchemy as sa
+from sqlalchemy.engine import make_url
+from sqlalchemy.pool import NullPool
 
 from core.config import Settings, get_settings
 
@@ -100,7 +103,19 @@ def isolated_infrastructure() -> None:
 
 @pytest.fixture(scope="session")
 def isolated_database_url(isolated_infrastructure: None) -> str:
-    """Expose only the isolated PostgreSQL URL after the shared safety gate passes."""
+    """Expose the isolated PostgreSQL URL only after a real connectivity probe passes."""
+    database_engine = sa.create_engine(
+        make_url(os.environ["TEST_DATABASE_URL"]).set(drivername="postgresql+psycopg"),
+        poolclass=NullPool,
+        connect_args={"connect_timeout": 2},
+    )
+    try:
+        with database_engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1")
+    except (sa.exc.SQLAlchemyError, ValueError):
+        pytest.fail("PostgreSQL is unavailable", pytrace=False)
+    finally:
+        database_engine.dispose()
     return os.environ["TEST_DATABASE_URL"]
 
 

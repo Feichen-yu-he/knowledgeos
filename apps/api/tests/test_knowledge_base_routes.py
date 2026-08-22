@@ -72,7 +72,7 @@ class KnowledgeBaseTestData:
 
 
 @pytest_asyncio.fixture
-async def knowledge_base_test_data(isolated_infrastructure: None) -> KnowledgeBaseTestData:
+async def knowledge_base_test_data(isolated_database_url: str) -> KnowledgeBaseTestData:
     """Insert isolated tenants and identities into the Docker PostgreSQL database."""
     try:
         async with AsyncSessionLocal() as probe_session:

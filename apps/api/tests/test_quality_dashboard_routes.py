@@ -34,7 +34,7 @@ class DashboardTestData:
 
 
 @pytest_asyncio.fixture
-async def dashboard_test_data(isolated_infrastructure: None) -> DashboardTestData:
+async def dashboard_test_data(isolated_database_url: str) -> DashboardTestData:
     try:
         async with AsyncSessionLocal() as probe_session:
             await probe_session.execute(select(1))

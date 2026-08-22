@@ -111,8 +111,10 @@ Never downgrade migration `20260822_0012` while an intent is unresolved (`reserv
 
 The API integration suite never shares the development Compose project or its named volumes. It
 starts the temporary `docker-compose.test.yml` services on `5543`, `6480`, `9100`, and `6433`,
-uses a separate PostgreSQL database/Redis DB/MinIO bucket/Qdrant collection, and removes only
-those no-volume containers after the run.
+uses a separate PostgreSQL database/Redis DB/MinIO bucket/Qdrant collection, and stores the
+PostgreSQL, Redis, MinIO, and Qdrant data paths on tmpfs. The runner removes only those
+isolated containers and their network, then fails if the run created any Docker volume. It
+never uses `down -v`; development volumes remain outside the test project and untouched.
 
 ```bash
 cd infra/compose

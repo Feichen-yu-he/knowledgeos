@@ -66,7 +66,7 @@ class ConversationTestData:
 
 
 @pytest_asyncio.fixture
-async def conversation_test_data(isolated_infrastructure: None) -> ConversationTestData:
+async def conversation_test_data(isolated_database_url: str) -> ConversationTestData:
     try:
         async with AsyncSessionLocal() as probe_session:
             await probe_session.execute(select(1))
