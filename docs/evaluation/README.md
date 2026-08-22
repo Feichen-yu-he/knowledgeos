@@ -1,4 +1,20 @@
-# Sprint 0 检索评测集
+# KnowledgeOS 评测资产
+
+`evaluation-manifest-v1.json` 是 Sprint 0–3 JSONL 与 fixture 的唯一冻结清单。清单记录原始字节长度、SHA-256 和非循环的资产冻结提交；校验器同时比对当前字节与冻结提交字节。任何未登记、重复、符号链接、零字节或哈希漂移都必须失败。
+
+结构与冻结校验：
+
+```bash
+python3 scripts/validate_sprint0_evaluation.py
+python3 scripts/validate_sprint1_evaluation.py
+python3 scripts/validate_sprint2_data_engineering.py
+python3 scripts/validate_sprint3_query_evaluation.py
+python3 scripts/validate_evaluation_manifest.py
+```
+
+Sprint 2 和 Sprint 3 的类别分布、fixture 和安全边界分别见 `sprint2-data-engineering.README.md` 和 `sprint3-query.README.md`。日常 L2 只执行 dev/validation；final 只在受保护批准边界内执行。
+
+## Sprint 0 检索评测集
 
 `sprint0-retrieval-v1.jsonl` 是第一阶段的最小、可追踪验收资产。它不是模型训练数据，也不包含租户、用户、对象键、Chunk ID 或任何凭据。
 

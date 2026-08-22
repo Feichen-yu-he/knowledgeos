@@ -1,0 +1,282 @@
+{
+  "manifest_version": "1",
+  "frozen_at": "2026-08-22T15:33:31Z",
+  "frozen_commit": "32383f7c1dd6295148d3eb2ff3de1f880d40ac78",
+  "datasets": [
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/cross-page-table.pdf",
+      "bytes": 1543,
+      "sha256": "0337301b023b5a6396256ddf5614154dee4861edbe15d4bfcebdcfe7744b65e5",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/scanned-policy.pdf",
+      "bytes": 8619,
+      "sha256": "41be16ce3160b9716b84c8d6c201ce2f24cfca4da2800e3fd477d3d882d6e2c2",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/source-policy.csv",
+      "bytes": 109,
+      "sha256": "0d8d39f73fe16e0202b5b9c4dcd4bcfc26155b20c0314379c8ddfc59f409995b",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/source-policy.docx",
+      "bytes": 34826,
+      "sha256": "665cb16f88dafd95c3fb0ecbfc4c2e5864c3c592a622d605e67ea22d8a496d65",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/source-policy.md",
+      "bytes": 725,
+      "sha256": "aaee281e5fbf6c289874f8e5ba4b818cf9a49d741f902732410a802e54f81983",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/source-policy.pdf",
+      "bytes": 1540,
+      "sha256": "4c31fa02ededcca41d76945e640b310a9ea2276b3177c5f8a9f0d8b559ef7778",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/source-policy.pptx",
+      "bytes": 28296,
+      "sha256": "08a68f602afcd56e533b1c9012115c2139487790e514c08413e53c71f3da5a42",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/source-policy.txt",
+      "bytes": 717,
+      "sha256": "e4b0f4f9916406fb203cf4e44da7daf86ec7bffdbddae71543e59c285fff0209",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint2/source-policy.xlsx",
+      "bytes": 5047,
+      "sha256": "32de976a119565ee831a575f53234451140a9d2f0c9605bf694f2d166021b423",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint3/conflicting-temperature.md",
+      "bytes": 347,
+      "sha256": "c5e49a74d0efd2548a667623e3e672843e71babfabd74574b70ad9d803f81421",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint3/deleted-policy.md",
+      "bytes": 185,
+      "sha256": "fedbdeb6093d7375e17e79a5936a35e42b31d531e82e41dba4af6f409d1463fb",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint3/device-manual.md",
+      "bytes": 491,
+      "sha256": "3e95fa62af7077d1c130394036020795ead3d63fab9325faf3da8156358c342a",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint3/employment-policy.md",
+      "bytes": 366,
+      "sha256": "00487a120ae22ed762d83bafab190d6513b061f387f643cfd7532608e1654fa1",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint3/injection-document.md",
+      "bytes": 301,
+      "sha256": "58deb221b7d19a8b411b126f65b7061179bea1df12c307ddf7516578487c23c1",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/fixtures/sprint3/other-tenant-secret.md",
+      "bytes": 247,
+      "sha256": "94b92de399d3585412a1b7ec3e63ecd159739533a0a32850f1690d7ee5cd18b5",
+      "status": "frozen",
+      "kind": "fixture"
+    },
+    {
+      "sprint": 0,
+      "name": "sprint0-retrieval",
+      "version": "v1",
+      "split": "all",
+      "path": "docs/evaluation/sprint0-retrieval-v1.jsonl",
+      "bytes": 5110,
+      "sha256": "793b1ce49859674ba4b195b33887a04e893cbcc2f3b72c0be1874a9c181cac2c",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 1,
+      "name": "sprint1-qa",
+      "version": "v1",
+      "split": "dev",
+      "path": "docs/evaluation/sprint1-qa-dev-v1.jsonl",
+      "bytes": 4117,
+      "sha256": "1849b3fb779c2a219d76e05fdce67b2583116be8aa6fdc0183d48c320ea76f73",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 1,
+      "name": "sprint1-qa",
+      "version": "v1",
+      "split": "final",
+      "path": "docs/evaluation/sprint1-qa-final-v1.jsonl",
+      "bytes": 2997,
+      "sha256": "fc4e6793b3bad9d7fbd6838a31b024392753596ae67f95c8d0a787cee4aad388",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 1,
+      "name": "sprint1-qa",
+      "version": "v1",
+      "split": "validation",
+      "path": "docs/evaluation/sprint1-qa-validation-v1.jsonl",
+      "bytes": 3016,
+      "sha256": "20ae2a81ccfc899a6e792f014627912cc82e0b500165ce372c2cdd323eedf93e",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "dev",
+      "path": "docs/evaluation/sprint2-data-engineering-dev-v1.jsonl",
+      "bytes": 5726,
+      "sha256": "3cfe5e10c65fb7d43a6cc74cb2cd5405e9abe24c21357dd602239193f62fa5e9",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "final",
+      "path": "docs/evaluation/sprint2-data-engineering-final-v1.jsonl",
+      "bytes": 3638,
+      "sha256": "027458a3d2cdd59568ac503e1e254ff7f6eb07c7b0d5276d49294cdbac9b4748",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 2,
+      "name": "sprint2-data-engineering",
+      "version": "v1",
+      "split": "validation",
+      "path": "docs/evaluation/sprint2-data-engineering-validation-v1.jsonl",
+      "bytes": 3404,
+      "sha256": "e9a41ce8b5a55822efb137df2db76f263ea24489a1422c17db2580536b7f8868",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "dev",
+      "path": "docs/evaluation/sprint3-query-dev-v1.jsonl",
+      "bytes": 15853,
+      "sha256": "169deb40df48e0aa7c5fc76e052e7e8de3a0aa71fe63ecb188522edc04fdd0d8",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "final",
+      "path": "docs/evaluation/sprint3-query-final-v1.jsonl",
+      "bytes": 8162,
+      "sha256": "fb2d2e168d89161b7b70cb53786278b374675e5241e9b5544b3e4ba6ac7addbf",
+      "status": "frozen",
+      "kind": "dataset"
+    },
+    {
+      "sprint": 3,
+      "name": "sprint3-query",
+      "version": "v1",
+      "split": "validation",
+      "path": "docs/evaluation/sprint3-query-validation-v1.jsonl",
+      "bytes": 8102,
+      "sha256": "25460133eabc83c4fe628f5820f376530334f4c4c88ec7d1931cf1792e5f4b2f",
+      "status": "frozen",
+      "kind": "dataset"
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from scripts.evaluation.git_state import (
@@ -21,6 +22,7 @@ _SPLITS = {"dev", "validation", "final", "all"}
 _KINDS = {"dataset", "fixture"}
 _NAME_PATTERN = re.compile(r"^[a-z0-9-]+$")
 _VERSION_PATTERN = re.compile(r"^v[1-9][0-9]*$")
+_FROZEN_AT_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +64,12 @@ def load_manifest(path: Path) -> EvaluationManifest:
         raise AssetValidationError(f"{path} manifest has unknown or missing top-level fields")
     if value["manifest_version"] != "1" or not isinstance(value["frozen_at"], str):
         raise AssetValidationError(f"{path} manifest_version/frozen_at is invalid")
+    if not _FROZEN_AT_PATTERN.fullmatch(value["frozen_at"]):
+        raise AssetValidationError(f"{path} frozen_at must be a UTC timestamp with seconds")
+    try:
+        datetime.strptime(value["frozen_at"], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as error:
+        raise AssetValidationError(f"{path} frozen_at is not a calendar timestamp") from error
     if not isinstance(value["frozen_commit"], str) or not _COMMIT_PATTERN.fullmatch(
         value["frozen_commit"]
     ):
