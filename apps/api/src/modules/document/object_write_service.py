@@ -861,7 +861,9 @@ def _authoritative_session_factory(
 async def _best_effort_rollback(session: AsyncSession) -> None:
     try:
         await session.rollback()
-    except BaseException:
+    except asyncio.CancelledError:
+        raise
+    except Exception:
         pass
 
 

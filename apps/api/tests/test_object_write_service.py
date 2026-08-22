@@ -218,10 +218,12 @@ class MemorySession:
         *,
         get_error: BaseException | None = None,
         commit_error: BaseException | None = None,
+        rollback_error: BaseException | None = None,
     ) -> None:
         self.rows = rows or {}
         self.get_error = get_error
         self.commit_error = commit_error
+        self.rollback_error = rollback_error
         self.commit_calls = 0
         self.rollback_calls = 0
         self.info: dict[str, Any] = {}
@@ -259,6 +261,8 @@ class MemorySession:
 
     async def rollback(self) -> None:
         self.rollback_calls += 1
+        if self.rollback_error is not None:
+            raise self.rollback_error
 
 
 class MemorySessionFactory:
@@ -762,7 +766,10 @@ async def test_cancelled_final_commit_reads_back_then_always_propagates(
             checksum_sha256=reservation.identity.expected_checksum,
         )
     )
-    session = MemorySession(commit_error=asyncio.CancelledError())
+    session = MemorySession(
+        commit_error=asyncio.CancelledError(),
+        rollback_error=RuntimeError("rollback cleanup failed"),
+    )
     factory = SequenceSessionFactory(MemorySession(_complete_rows(reservation)))
 
     async def mark_verified(*_: Any, **__: Any) -> None:
@@ -785,6 +792,51 @@ async def test_cancelled_final_commit_reads_back_then_always_propagates(
 
     assert factory.calls == 1
     assert session.rollback_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_rollback_propagates_without_readback_or_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modules.document import object_write_service
+
+    reservation = _reservation()
+    finalized = _finalized(reservation)
+    storage = FakeStorage(
+        stored=StoredObject(
+            content_length=reservation.identity.file_size_bytes,
+            etag="etag",
+            checksum_sha256=reservation.identity.expected_checksum,
+        )
+    )
+    rollback_cancel = asyncio.CancelledError()
+    session = MemorySession(
+        commit_error=RuntimeError("commit outcome unknown"),
+        rollback_error=rollback_cancel,
+    )
+    factory = SequenceSessionFactory(MemorySession(_complete_rows(reservation)))
+
+    async def mark_verified(*_: Any, **__: Any) -> None:
+        return None
+
+    async def prepare(*_: Any, **__: Any) -> FinalizedObjectWrite:
+        return finalized
+
+    monkeypatch.setattr(object_write_service, "_mark_object_verified", mark_verified)
+    monkeypatch.setattr(object_write_service, "_prepare_finalized_write", prepare)
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await write_and_finalize(
+            session,  # type: ignore[arg-type]
+            session_factory=factory,  # type: ignore[arg-type]
+            reservation=reservation,
+            upload=_upload(),
+            object_storage=storage,  # type: ignore[arg-type]
+        )
+
+    assert raised.value is rollback_cancel
+    assert session.rollback_calls == 1
+    assert factory.calls == 0
 
 
 @pytest.mark.asyncio
