@@ -16,7 +16,36 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: python3 scripts/validate_sprint0_evaluation.py
+      - run: |
+          mkdir -p artifacts/evaluation/assets
+          {
+            python3 scripts/validate_sprint0_evaluation.py
+            python3 scripts/validate_sprint1_evaluation.py
+            python3 scripts/validate_sprint2_data_engineering.py
+            python3 scripts/validate_sprint3_query_evaluation.py
+            python3 scripts/validate_evaluation_manifest.py
+          } 2>&1 | tee artifacts/evaluation/assets/validation.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evaluation-assets
+          path: artifacts/evaluation/assets
+
+  evaluation-deterministic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --project apps/data-worker --locked --all-groups
+      - run: uv sync --project apps/rag-service --locked --all-groups
+      - run: bash infra/scripts/run-evaluation-deterministic.sh
+        env:
+          EVALUATION_REQUESTED_COMMIT: ${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evaluation-deterministic
+          path: artifacts/evaluation
 
   api-unit:
     runs-on: ubuntu-latest
@@ -83,5 +112,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - run: uv sync --project apps/api --locked --all-groups
       - run: cp infra/compose/.env.test.example infra/compose/.env.test
       - run: bash infra/scripts/run-api-integration-tests.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-integration-junit
+          path: artifacts/evaluation/api-integration/api-integration-junit.xml

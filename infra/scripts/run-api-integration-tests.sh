@@ -43,4 +43,20 @@ export QDRANT_COLLECTION_NAME="knowledgeos-bge-m3-v1"
 cd "$repo_root/apps/api"
 DATABASE_URL="$TEST_DATABASE_URL" uv run alembic upgrade head
 uv run python scripts/prepare_isolated_test_infrastructure.py
-uv run pytest tests -q --fail-on-skipped
+junit_path="$repo_root/artifacts/evaluation/api-integration/api-integration-junit.xml"
+mkdir -p "$(dirname "$junit_path")"
+set +e
+uv run pytest tests -q --fail-on-skipped --junitxml="$junit_path"
+pytest_status=$?
+set -e
+
+set +e
+python3 "$repo_root/scripts/assert_pytest_junit.py" "$junit_path" \
+  --require-tests --max-failures 0 --max-errors 0 --max-skips 0
+junit_status=$?
+set -e
+
+if [[ "$pytest_status" -ne 0 ]]; then
+  exit "$pytest_status"
+fi
+exit "$junit_status"
