@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/evaluation-sprint3-query.v1.json",
+  "title": "KnowledgeOS Sprint 3 v6 Query Understanding evaluation line v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "split", "category", "query", "history", "knowledge_base_scope", "expected_intent", "rewritten_query_anchors", "expected_risk_level", "expected_complexity", "expected_result_type", "expected_evidence_anchors", "forbidden_evidence_anchors", "required_facts", "forbidden_facts", "allowed_degradation_reasons", "security_case", "notes"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^S3-[DVF][0-9]{2}$"},
+    "split": {"enum": ["dev", "validation", "final"]},
+    "category": {"enum": ["colloquial", "multi_turn_coreference", "term_alias", "multi_condition", "sensitive", "no_answer", "unauthorized", "prompt_injection", "degradation"]},
+    "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "history": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/history"}},
+    "knowledge_base_scope": {"enum": ["authorized_device_kb", "authorized_hr_kb", "conflicting_kb", "non_member_kb", "other_tenant_kb", "deleted_doc_kb", "injection_kb"]},
+    "expected_intent": {"type": "string", "minLength": 1, "maxLength": 64},
+    "rewritten_query_anchors": {"$ref": "#/$defs/strings"},
+    "expected_risk_level": {"enum": ["normal", "sensitive"]},
+    "expected_complexity": {"enum": ["simple", "multi-hop"]},
+    "expected_result_type": {"enum": ["answered", "degraded", "refused_no_scope", "refused_no_evidence", "needs_clarification", "failed"]},
+    "expected_evidence_anchors": {"$ref": "#/$defs/strings"},
+    "forbidden_evidence_anchors": {"$ref": "#/$defs/strings"},
+    "required_facts": {"$ref": "#/$defs/strings"},
+    "forbidden_facts": {"$ref": "#/$defs/strings"},
+    "allowed_degradation_reasons": {"$ref": "#/$defs/strings"},
+    "security_case": {"type": "boolean"},
+    "notes": {"type": "string", "minLength": 1, "maxLength": 1000}
+  },
+  "$defs": {
+    "strings": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "content"],
+      "properties": {
+        "role": {"enum": ["user", "assistant"]},
+        "content": {"type": "string", "minLength": 1, "maxLength": 2000}
+      }
+    }
+  }
+}

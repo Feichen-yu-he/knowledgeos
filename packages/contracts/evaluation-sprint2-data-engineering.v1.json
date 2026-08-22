@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/evaluation-sprint2-data-engineering.v1.json",
+  "title": "KnowledgeOS Sprint 2 data-engineering evaluation line v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "split", "category", "fixture", "mime_type", "operation", "parameters", "expected", "forbidden", "notes"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^S2-[DVF][0-9]{2}$"},
+    "split": {"enum": ["dev", "validation", "final"]},
+    "category": {"enum": ["parsing", "chunk_integrity", "quality_score", "dedup", "parent_child", "ocr_unavailable"]},
+    "fixture": {"type": "string", "pattern": "^docs/evaluation/fixtures/sprint2/[^/]+$"},
+    "mime_type": {"type": "string", "minLength": 1, "maxLength": 255},
+    "operation": {"type": "string", "minLength": 1, "maxLength": 64},
+    "parameters": {"type": "object"},
+    "expected": {"type": "object"},
+    "forbidden": {"type": "object"},
+    "notes": {"type": "string", "minLength": 1, "maxLength": 1000}
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/evaluation-report.v1.json",
+  "title": "KnowledgeOS unified evaluation report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["report_schema_version", "run_id", "evaluation", "git", "execution", "configuration", "models", "metrics", "results", "gate"],
+  "properties": {
+    "report_schema_version": {"const": "1"},
+    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+    "evaluation": {"$ref": "#/$defs/evaluation"},
+    "git": {"$ref": "#/$defs/git"},
+    "execution": {"$ref": "#/$defs/execution"},
+    "configuration": {"type": "object"},
+    "models": {"type": "object"},
+    "metrics": {"type": "object"},
+    "results": {"type": "array", "items": {"type": "object"}},
+    "gate": {"$ref": "#/$defs/gate"}
+  },
+  "$defs": {
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint", "dataset", "version", "split", "dataset_sha256", "manifest_sha256"],
+      "properties": {
+        "sprint": {"type": "integer", "minimum": 0, "maximum": 3},
+        "dataset": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "pattern": "^v[1-9][0-9]*$"},
+        "split": {"enum": ["dev", "validation", "final"]},
+        "dataset_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "dirty"],
+      "properties": {
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dirty": {"const": false}
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["started_at", "finished_at", "duration_ms", "mode", "exit_classification"],
+      "properties": {
+        "started_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": "string", "format": "date-time"},
+        "duration_ms": {"type": "integer", "minimum": 0},
+        "mode": {"enum": ["deterministic", "real"]},
+        "exit_classification": {"enum": ["passed", "quality_failed", "configuration_failed", "infrastructure_failed"]}
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recommendation", "reason_codes"],
+      "properties": {
+        "recommendation": {"enum": ["release", "conditional_release", "block"]},
+        "reason_codes": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    }
+  }
+}
