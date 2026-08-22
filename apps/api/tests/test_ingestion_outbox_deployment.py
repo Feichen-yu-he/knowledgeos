@@ -9,6 +9,7 @@ from types import ModuleType
 
 import pytest
 import sqlalchemy as sa
+import yaml
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -352,3 +353,58 @@ def test_compose_runs_the_relay_as_an_independent_api_image_process() -> None:
         )
     assert re.search(r"(?m)^      api:$", relay) is None
     assert re.search(r"(?m)^      rag-service:$", relay) is None
+
+
+def test_compose_runs_object_write_reconciliation_as_an_independent_api_image_process() -> None:
+    compose = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+    service = compose["services"]["object-write-reconciler"]
+
+    assert service["image"] == "knowledgeos-api:local"
+    assert service["command"] == [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "modules.document.object_write_reconciler",
+    ]
+    assert service["restart"] == "unless-stopped"
+    assert service["depends_on"] == {
+        "migrate": {"condition": "service_completed_successfully"},
+        "postgres": {"condition": "service_healthy"},
+        "minio-init": {"condition": "service_completed_successfully"},
+    }
+    assert "ports" not in service
+
+    expected_environment = {
+        "DATABASE_URL": (
+            "postgresql+asyncpg://${POSTGRES_USER:?POSTGRES_USER must be set}:"
+            "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/"
+            "${POSTGRES_DB:?POSTGRES_DB must be set}"
+        ),
+        "OBJECT_STORAGE_ENDPOINT_URL": "http://minio:9000",
+        "OBJECT_STORAGE_ACCESS_KEY": "${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}",
+        "OBJECT_STORAGE_SECRET_KEY": ("${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}"),
+        "OBJECT_STORAGE_BUCKET": ("${MINIO_DOCUMENTS_BUCKET:?MINIO_DOCUMENTS_BUCKET must be set}"),
+        "OBJECT_STORAGE_REGION": "${OBJECT_STORAGE_REGION:-us-east-1}",
+        "OBJECT_STORAGE_USE_SSL": "false",
+        "OBJECT_STORAGE_TLS_VERIFY": "false",
+        "OBJECT_WRITE_RECONCILER_POLL_SECONDS": ("${OBJECT_WRITE_RECONCILER_POLL_SECONDS:-2}"),
+        "OBJECT_WRITE_RECONCILER_BATCH_SIZE": ("${OBJECT_WRITE_RECONCILER_BATCH_SIZE:-50}"),
+        "OBJECT_WRITE_RECONCILER_LEASE_SECONDS": ("${OBJECT_WRITE_RECONCILER_LEASE_SECONDS:-30}"),
+        "OBJECT_WRITE_RECONCILER_GRACE_SECONDS": ("${OBJECT_WRITE_RECONCILER_GRACE_SECONDS:-600}"),
+        "OBJECT_WRITE_RECONCILER_RETRY_BASE_SECONDS": (
+            "${OBJECT_WRITE_RECONCILER_RETRY_BASE_SECONDS:-5}"
+        ),
+        "OBJECT_WRITE_RECONCILER_RETRY_MAX_SECONDS": (
+            "${OBJECT_WRITE_RECONCILER_RETRY_MAX_SECONDS:-900}"
+        ),
+        "OBJECT_WRITE_RECONCILER_MAX_FAILURES": ("${OBJECT_WRITE_RECONCILER_MAX_FAILURES:-20}"),
+        "OBJECT_STORAGE_OPERATION_TIMEOUT_SECONDS": (
+            "${OBJECT_STORAGE_OPERATION_TIMEOUT_SECONDS:-10}"
+        ),
+        "OBJECT_WRITE_RECONCILER_WRITEBACK_MARGIN_SECONDS": (
+            "${OBJECT_WRITE_RECONCILER_WRITEBACK_MARGIN_SECONDS:-5}"
+        ),
+    }
+    assert service["environment"] == expected_environment

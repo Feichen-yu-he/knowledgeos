@@ -12,6 +12,7 @@ import pytest
 API_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = API_ROOT.parents[1]
 REAL_POSTGRES_TEST = API_ROOT / "tests/test_ingestion_job_active_unique_migration_postgres.py"
+REAL_OBJECT_WRITE_TEST = API_ROOT / "tests/test_object_write_integration.py"
 INTEGRATION_RUNNER = REPOSITORY_ROOT / "infra/scripts/run-api-integration-tests.sh"
 TEST_INFRASTRUCTURE_ENVIRONMENT_VARIABLES = (
     "TEST_DATABASE_URL",
@@ -70,6 +71,76 @@ def test_configured_but_unreachable_postgres_fails_instead_of_skipping(
     assert result.returncode != 0, output
     assert "TEST_DATABASE_URL is configured but PostgreSQL is unavailable" in output
     assert "1 skipped" not in output
+
+
+def test_partially_configured_infrastructure_fails_instead_of_skipping() -> None:
+    environment = _clean_subprocess_environment(
+        TEST_OBJECT_STORAGE_BUCKET="knowledgeos-partial-integration-test",
+        OBJECT_STORAGE_ENDPOINT_URL="http://127.0.0.1:1",
+        OBJECT_STORAGE_ACCESS_KEY="test-access-key",
+        OBJECT_STORAGE_SECRET_KEY="test-secret-key",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            f"{REAL_OBJECT_WRITE_TEST}::test_real_minio_conditional_put_preserves_first_body",
+            "-q",
+            "-rs",
+        ],
+        cwd=API_ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "isolated test infrastructure is incomplete" in output
+    assert "TEST_DATABASE_URL" in output
+    assert "TEST_REDIS_URL" in output
+    assert "TEST_QDRANT_COLLECTION_NAME" in output
+    assert "skipped" not in output.lower()
+
+
+def test_configured_but_unreachable_minio_fails_instead_of_skipping_or_usage_error() -> None:
+    environment = _clean_subprocess_environment(
+        TEST_DATABASE_URL=(
+            "postgresql+asyncpg://knowledgeos_test:knowledgeos_test@127.0.0.1:1/knowledgeos_test"
+        ),
+        TEST_REDIS_URL="redis://127.0.0.1:1/15",
+        TEST_OBJECT_STORAGE_BUCKET="knowledgeos-unreachable-integration-test",
+        TEST_QDRANT_COLLECTION_NAME="knowledgeos-unreachable-integration-test-v1",
+        OBJECT_STORAGE_ENDPOINT_URL="http://127.0.0.1:1",
+        OBJECT_STORAGE_ACCESS_KEY="test-access-key",
+        OBJECT_STORAGE_SECRET_KEY="test-secret-key",
+        OBJECT_STORAGE_OPERATION_TIMEOUT_SECONDS="0.1",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            f"{REAL_OBJECT_WRITE_TEST}::test_real_minio_conditional_put_preserves_first_body",
+            "-q",
+            "-rs",
+        ],
+        cwd=API_ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "\nObject storage is unavailable\n" in output
+    assert "skipped" not in output.lower()
+    assert "usageerror" not in output.lower()
 
 
 def _write_fake_command(path: Path, command_name: str) -> None:

@@ -1,6 +1,6 @@
 # KnowledgeOS local Compose stack
 
-This stack runs the complete local KnowledgeOS platform: PostgreSQL, Redis, Qdrant, MinIO, its bucket initializer, API, data worker, RAG service, and Web. It does not create tenants, users, knowledge bases, documents, or any other business test data.
+This stack runs the complete local KnowledgeOS platform: PostgreSQL, Redis, Qdrant, MinIO, its bucket initializer, API, ingestion relay, object-write Reconciler, data worker, RAG service, and Web. It does not create tenants, users, knowledge bases, documents, or any other business test data.
 
 ## Start, inspect, and stop
 
@@ -14,13 +14,13 @@ docker compose --env-file .env up -d --build
 docker compose --env-file .env ps
 ```
 
-The `migrate`, `minio-init`, and `model-init` services are one-shot services. `Exited (0)` is their expected final state: `migrate` runs the idempotent `alembic upgrade head`, `minio-init` creates `knowledgeos-documents` with `mc mb --ignore-existing`, and `model-init` runs Worker `platform_init.py`. Success means BGE-M3 has been prewarmed with a real dense embedding and the configured Qdrant Collection exists with the required versioned contract. Worker and RAG start only after the platform initializer succeeds. All four long-running application services use `restart: unless-stopped`.
+The `migrate`, `minio-init`, and `model-init` services are one-shot services. `Exited (0)` is their expected final state: `migrate` runs the idempotent `alembic upgrade head`, `minio-init` creates `knowledgeos-documents` with `mc mb --ignore-existing`, and `model-init` runs Worker `platform_init.py`. Success means BGE-M3 has been prewarmed with a real dense embedding and the configured Qdrant Collection exists with the required versioned contract. Worker and RAG start only after the platform initializer succeeds. The long-running application services, including the ingestion relay and object-write Reconciler, use `restart: unless-stopped`.
 
 Use Compose for all application logs instead of a temporary terminal:
 
 ```bash
 cd infra/compose
-docker compose --env-file .env logs -f api data-worker rag-service web
+docker compose --env-file .env logs -f api ingestion-relay object-write-reconciler data-worker rag-service web
 docker compose --env-file .env logs migrate minio-init model-init
 docker compose --env-file .env restart api
 ```
@@ -33,6 +33,79 @@ docker compose --env-file .env down
 ```
 
 Never use `docker compose down -v` for routine development. It would delete PostgreSQL, Redis, Qdrant, MinIO, and model-cache volumes.
+
+## Document object-write recovery
+
+Every API-owned document-object mutation has a durable PostgreSQL intent. Its state means:
+
+- `reserved`: PostgreSQL accepted the immutable key and expected identity before MinIO was called.
+- `object_verified`: MinIO HEAD matched the expected byte length and application SHA-256 metadata; final Document, ingestion job, and outbox facts are not yet proven.
+- `referenced`: all authoritative facts match the intent. This is terminal, and the object is retained.
+- `cleanup_pending`: authoritative facts are absent, but cleanup is deferred or being retried. The default safety grace is 600 seconds, measured from the PostgreSQL primary clock.
+- `cleaned`: the exact orphan was confirmed absent after an idempotent delete. This is terminal.
+- `manual_review`: facts, metadata, or repeated recovery attempts conflict. The intent continues to block another unresolved write for that family, and its object is always retained for an operator; automatic overwrite or deletion is prohibited.
+
+The Reconciler checks PostgreSQL before every storage decision, operates independently of FastAPI lifespan, and never selects `referenced` or `manual_review` rows for deletion. Monitor the unresolved state counts and total backlog with:
+
+```sql
+SELECT state, count(*) AS intents
+FROM document_object_write_intents
+WHERE state IN ('reserved', 'object_verified', 'cleanup_pending', 'manual_review')
+GROUP BY state
+ORDER BY state;
+
+SELECT count(*) AS backlog
+FROM document_object_write_intents
+WHERE state IN ('reserved', 'object_verified', 'cleanup_pending', 'manual_review');
+```
+
+Measure the oldest unresolved age using the same authoritative database clock:
+
+```sql
+SELECT clock_timestamp() - min(created_at) AS oldest_unresolved_age
+FROM document_object_write_intents
+WHERE state IN ('reserved', 'object_verified', 'cleanup_pending', 'manual_review');
+```
+
+Inspect failures and manual-review work without exposing object bodies or credentials:
+
+```sql
+SELECT id, tenant_id, state, attempt_count, failure_count,
+       last_attempt_at, next_attempt_at, last_error
+FROM document_object_write_intents
+WHERE failure_count > 0
+ORDER BY last_attempt_at DESC NULLS LAST, created_at
+LIMIT 100;
+
+SELECT id, tenant_id, knowledge_base_id, document_family_id, version,
+       document_id, ingestion_job_id, object_key, expected_checksum,
+       file_size_bytes, mime_type, last_error, completed_at
+FROM document_object_write_intents
+WHERE state = 'manual_review'
+ORDER BY completed_at, id;
+```
+
+Do not turn either query into a bulk delete. A `manual_review` object is evidence needed to resolve the conflict and must remain in MinIO.
+
+### Deployment and rollback order
+
+Deploy in this order:
+
+1. Apply additive migration `20260822_0012` and confirm `migrate` exits successfully.
+2. Start `object-write-reconciler`; it remains idle when no intents exist.
+3. Deploy the new API.
+4. Observe backlog, oldest unresolved age, failure count, and `manual_review` count.
+5. Optionally run `apps/data-worker/src/sync_documents.py` once in its default report-only, read-only mode for historical drift visibility.
+
+The Reconciler never imports or invokes `sync_documents.py`; the command is an operator report for historical objects, not a recovery or deletion mechanism.
+
+Rollback in this order:
+
+1. Stop the new API and `object-write-reconciler` so no new intents are created or claimed.
+2. Restore the old API.
+3. Leave the additive intent table and enum in place.
+
+Never downgrade migration `20260822_0012` while an intent is unresolved (`reserved`, `object_verified`, `cleanup_pending`, or `manual_review`). The downgrade refuses this state by design. Resolve or retain the rows and objects first; rollback of application processes does not require a schema downgrade.
 
 ## Isolated API integration tests
 
@@ -58,6 +131,7 @@ before integration tests execute.
 | --- | --- | --- | --- |
 | Web | `http://127.0.0.1:3000/login` | `web:3000` | Browser UI; proxies `/api/v1/*` to API |
 | API | `http://127.0.0.1:8000/api/v1/health` | `api:8000` | HTTP API and authentication |
+| Object-write Reconciler | none | no listening port | Reference-first recovery for incomplete API document-object writes |
 | RAG | `http://127.0.0.1:8100/openapi.json` | `rag-service:8000` | Internal evidence retrieval |
 | PostgreSQL | `127.0.0.1:5433` | `postgres:5432` | Authoritative data and Alembic migrations |
 | Redis | `redis://127.0.0.1:6380/0` | `redis://redis:6379/0` | Ingestion Streams and worker coordination |
