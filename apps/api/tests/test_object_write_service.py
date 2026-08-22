@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -18,8 +18,12 @@ from modules.document.object_write import (
 )
 from modules.document.object_write_service import (
     FinalizedObjectWrite,
+    ObjectWriteConflictError,
     ObjectWriteUnavailableError,
     ReservedObjectWrite,
+    bind_object_write_session_factory,
+    readback_finalized_write,
+    reserve_initial_write,
     reserve_version_write,
     write_and_finalize,
 )
@@ -263,6 +267,17 @@ class MemorySessionFactory:
 
     def __call__(self) -> MemorySession:
         return self.session
+
+
+class SequenceSessionFactory:
+    def __init__(self, *sessions: MemorySession) -> None:
+        self.sessions = sessions
+        self.calls = 0
+
+    def __call__(self) -> MemorySession:
+        session = self.sessions[self.calls]
+        self.calls += 1
+        return session
 
 
 def _complete_rows(
@@ -598,6 +613,18 @@ class _ReservationSession(MemorySession):
         self.added_intent = entity
 
 
+class _AddedIntentSessionFactory:
+    def __init__(self, source: _ReservationSession) -> None:
+        self.source = source
+        self.calls = 0
+
+    def __call__(self) -> MemorySession:
+        self.calls += 1
+        intent = self.source.added_intent
+        assert intent is not None
+        return MemorySession({(DocumentObjectWriteIntent, intent.id): intent})
+
+
 @pytest.mark.asyncio
 async def test_reservation_commit_error_never_starts_put_without_exact_intent_readback() -> None:
     current_user = _current_user()
@@ -664,3 +691,287 @@ async def test_cancel_during_put_propagates_and_leaves_reconcilable_intent() -> 
     assert session.commit_calls == 1
     assert storage.head_calls == []
     assert storage.delete_calls == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_reservation_commit_reads_back_then_always_propagates() -> None:
+    current_user = _current_user()
+    knowledge_base = KnowledgeBase(
+        id=_id(3),
+        tenant_id=current_user.auth.tenant_id,
+        name="Knowledge base",
+        status=KnowledgeBaseStatus.ACTIVE,
+        created_by_user_id=current_user.auth.user_id,
+    )
+    session = _ReservationSession(knowledge_base, commit_error=asyncio.CancelledError())
+    factory = _AddedIntentSessionFactory(session)
+    bind_object_write_session_factory(session, factory)  # type: ignore[arg-type]
+
+    with pytest.raises(asyncio.CancelledError):
+        await reserve_initial_write(
+            session,  # type: ignore[arg-type]
+            current_user=current_user,
+            knowledge_base_id=knowledge_base.id,
+            upload=_upload(),
+            security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
+        )
+
+    assert factory.calls == 1
+    assert session.rollback_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_verification_commit_reads_back_then_always_propagates() -> None:
+    from modules.document import object_write_service
+
+    reservation = _reservation()
+    identity = reservation.identity
+    intent = _intent(identity, state=ObjectWriteState.RESERVED)
+    session = MemorySession(
+        {(DocumentObjectWriteIntent, identity.intent_id): intent},
+        commit_error=asyncio.CancelledError(),
+    )
+    readback = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+
+    with pytest.raises(asyncio.CancelledError):
+        await object_write_service._mark_object_verified(
+            session,  # type: ignore[arg-type]
+            session_factory=MemorySessionFactory(readback),  # type: ignore[arg-type]
+            identity=identity,
+        )
+
+    assert intent.state is ObjectWriteState.OBJECT_VERIFIED
+    assert session.rollback_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_final_commit_reads_back_then_always_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from modules.document import object_write_service
+
+    reservation = _reservation()
+    finalized = _finalized(reservation)
+    storage = FakeStorage(
+        stored=StoredObject(
+            content_length=reservation.identity.file_size_bytes,
+            etag="etag",
+            checksum_sha256=reservation.identity.expected_checksum,
+        )
+    )
+    session = MemorySession(commit_error=asyncio.CancelledError())
+    factory = SequenceSessionFactory(MemorySession(_complete_rows(reservation)))
+
+    async def mark_verified(*_: Any, **__: Any) -> None:
+        return None
+
+    async def prepare(*_: Any, **__: Any) -> FinalizedObjectWrite:
+        return finalized
+
+    monkeypatch.setattr(object_write_service, "_mark_object_verified", mark_verified)
+    monkeypatch.setattr(object_write_service, "_prepare_finalized_write", prepare)
+
+    with pytest.raises(asyncio.CancelledError):
+        await write_and_finalize(
+            session,  # type: ignore[arg-type]
+            session_factory=factory,  # type: ignore[arg-type]
+            reservation=reservation,
+            upload=_upload(),
+            object_storage=storage,  # type: ignore[arg-type]
+        )
+
+    assert factory.calls == 1
+    assert session.rollback_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_reservation_commit_is_not_replaced_by_readback_failure() -> None:
+    current_user = _current_user()
+    knowledge_base = KnowledgeBase(
+        id=_id(3),
+        tenant_id=current_user.auth.tenant_id,
+        name="Knowledge base",
+        status=KnowledgeBaseStatus.ACTIVE,
+        created_by_user_id=current_user.auth.user_id,
+    )
+    session = _ReservationSession(knowledge_base, commit_error=asyncio.CancelledError())
+    bind_object_write_session_factory(
+        session,
+        MemorySessionFactory(MemorySession(get_error=RuntimeError("primary unavailable"))),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await reserve_initial_write(
+            session,  # type: ignore[arg-type]
+            current_user=current_user,
+            knowledge_base_id=knowledge_base.id,
+            upload=_upload(),
+            security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
+        )
+
+
+def _set_live_lease(intent: DocumentObjectWriteIntent) -> None:
+    intent.lease_owner = "reconciler-a"
+    intent.lease_expires_at = datetime.now(UTC) + timedelta(hours=1)
+
+
+@pytest.mark.asyncio
+async def test_exact_referenced_readback_preserves_live_lease_and_is_unavailable() -> None:
+    reservation = _reservation()
+    rows = _complete_rows(reservation)
+    intent = rows[(DocumentObjectWriteIntent, reservation.identity.intent_id)]
+    _set_live_lease(intent)
+    lease_expires_at = intent.lease_expires_at
+    session = MemorySession(rows)
+
+    with pytest.raises(ObjectWriteUnavailableError):
+        await readback_finalized_write(
+            session_factory=MemorySessionFactory(session),  # type: ignore[arg-type]
+            identity=reservation.identity,
+        )
+
+    assert intent.state is ObjectWriteState.REFERENCED
+    assert intent.lease_owner == "reconciler-a"
+    assert intent.lease_expires_at == lease_expires_at
+    assert session.commit_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_absent_facts_readback_preserves_live_lease_and_is_unavailable() -> None:
+    reservation = _reservation()
+    identity = reservation.identity
+    intent = _intent(identity, state=ObjectWriteState.OBJECT_VERIFIED)
+    _set_live_lease(intent)
+    lease_expires_at = intent.lease_expires_at
+    session = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+
+    with pytest.raises(ObjectWriteUnavailableError):
+        await readback_finalized_write(
+            session_factory=MemorySessionFactory(session),  # type: ignore[arg-type]
+            identity=identity,
+        )
+
+    assert intent.state is ObjectWriteState.OBJECT_VERIFIED
+    assert intent.lease_owner == "reconciler-a"
+    assert intent.lease_expires_at == lease_expires_at
+    assert session.commit_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_object_conflict_preserves_live_lease_and_is_unavailable() -> None:
+    reservation = _reservation()
+    identity = reservation.identity
+    intent = _intent(identity, state=ObjectWriteState.RESERVED)
+    _set_live_lease(intent)
+    lease_expires_at = intent.lease_expires_at
+    session = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+    storage = FakeStorage(
+        stored=StoredObject(
+            content_length=identity.file_size_bytes + 1,
+            etag="different",
+            checksum_sha256="c" * 64,
+        )
+    )
+
+    with pytest.raises(ObjectWriteUnavailableError):
+        await write_and_finalize(
+            MemorySession(),  # type: ignore[arg-type]
+            session_factory=MemorySessionFactory(session),  # type: ignore[arg-type]
+            reservation=reservation,
+            upload=_upload(),
+            object_storage=storage,  # type: ignore[arg-type]
+        )
+
+    assert intent.state is ObjectWriteState.RESERVED
+    assert intent.lease_owner == "reconciler-a"
+    assert intent.lease_expires_at == lease_expires_at
+    assert session.commit_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_cleanup_transition_commit_is_verified_after_ambiguous_error() -> None:
+    reservation = _reservation()
+    identity = reservation.identity
+    intent = _intent(identity, state=ObjectWriteState.OBJECT_VERIFIED)
+    transition_session = MemorySession(
+        {(DocumentObjectWriteIntent, identity.intent_id): intent},
+        commit_error=RuntimeError("cleanup commit outcome unknown"),
+    )
+    verification_session = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+    factory = SequenceSessionFactory(transition_session, verification_session)
+
+    result = await readback_finalized_write(
+        session_factory=factory,  # type: ignore[arg-type]
+        identity=identity,
+    )
+
+    assert result is None
+    assert intent.state is ObjectWriteState.CLEANUP_PENDING
+    assert transition_session.rollback_calls == 1
+    assert factory.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_manual_review_transition_commit_is_verified_after_ambiguous_error() -> None:
+    reservation = _reservation()
+    identity = reservation.identity
+    finalized = _finalized(reservation)
+    intent = _intent(identity, state=ObjectWriteState.OBJECT_VERIFIED)
+    transition_session = MemorySession(
+        {
+            (DocumentObjectWriteIntent, identity.intent_id): intent,
+            (Document, identity.document_id): finalized.document,
+        },
+        commit_error=RuntimeError("manual-review commit outcome unknown"),
+    )
+    verification_session = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+    factory = SequenceSessionFactory(transition_session, verification_session)
+
+    result = await readback_finalized_write(
+        session_factory=factory,  # type: ignore[arg-type]
+        identity=identity,
+    )
+
+    assert result is None
+    assert intent.state is ObjectWriteState.MANUAL_REVIEW
+    assert transition_session.rollback_calls == 1
+    assert factory.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_conflict_writeback_commit_is_verified_after_ambiguous_error() -> None:
+    reservation = _reservation()
+    identity = reservation.identity
+    intent = _intent(identity, state=ObjectWriteState.RESERVED)
+    transition_session = MemorySession(
+        {(DocumentObjectWriteIntent, identity.intent_id): intent},
+        commit_error=RuntimeError("manual-review commit outcome unknown"),
+    )
+    verification_session = MemorySession({(DocumentObjectWriteIntent, identity.intent_id): intent})
+    factory = SequenceSessionFactory(transition_session, verification_session)
+    storage = FakeStorage(
+        stored=StoredObject(
+            content_length=identity.file_size_bytes + 1,
+            etag="different",
+            checksum_sha256="c" * 64,
+        )
+    )
+
+    with pytest.raises(ObjectWriteConflictError):
+        await write_and_finalize(
+            MemorySession(),  # type: ignore[arg-type]
+            session_factory=factory,  # type: ignore[arg-type]
+            reservation=reservation,
+            upload=_upload(),
+            object_storage=storage,  # type: ignore[arg-type]
+        )
+
+    assert intent.state is ObjectWriteState.MANUAL_REVIEW
+    assert transition_session.rollback_calls == 1
+    assert factory.calls == 2

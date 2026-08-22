@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -274,10 +275,10 @@ async def write_and_finalize(
             if isinstance(error, asyncio.CancelledError):
                 raise error from None
             raise
+        if isinstance(error, asyncio.CancelledError):
+            raise error from None
         if readback is not None:
             return readback
-        if isinstance(error, asyncio.CancelledError):
-            raise error
         if isinstance(error, ObjectWriteConflictError):
             raise error
         raise ObjectWriteUnavailableError("Document write outcome is unavailable") from None
@@ -304,6 +305,11 @@ async def readback_finalized_write(
             job = await session.get(IngestionJob, identity.ingestion_job_id)
             outbox = await session.get(IngestionJobOutbox, identity.ingestion_job_id)
 
+            if intent is not None and not _intent_is_unleased(intent):
+                raise ObjectWriteUnavailableError(
+                    "Authoritative write readback is leased by the reconciler"
+                )
+
             if _complete_reference_matches(
                 intent=intent,
                 document=document,
@@ -316,6 +322,7 @@ async def readback_finalized_write(
             if intent is not None:
                 now = datetime.now(UTC)
                 business_facts_absent = document is None and job is None and outbox is None
+                transition_matches: Callable[[DocumentObjectWriteIntent], bool]
                 if (
                     _intent_matches(intent, identity)
                     and business_facts_absent
@@ -326,24 +333,56 @@ async def readback_finalized_write(
                         ObjectWriteState.CLEANUP_PENDING,
                     }
                 ):
+                    reason = "finalization facts absent after ambiguous outcome"
                     cleanup_after = now + timedelta(
                         seconds=get_settings().object_write_reconciler_grace_seconds
                     )
                     intent.state = ObjectWriteState.CLEANUP_PENDING
+                    intent.referenced_at = None
                     intent.cleanup_after = cleanup_after
                     intent.next_attempt_at = cleanup_after
-                    intent.lease_owner = None
-                    intent.lease_expires_at = None
-                    intent.last_error = "finalization facts absent after ambiguous outcome"
+                    intent.completed_at = None
+                    intent.last_error = reason
+
+                    def cleanup_transition_matches(
+                        persisted: DocumentObjectWriteIntent,
+                    ) -> bool:
+                        return (
+                            persisted.state is ObjectWriteState.CLEANUP_PENDING
+                            and persisted.referenced_at is None
+                            and persisted.cleanup_after == cleanup_after
+                            and persisted.next_attempt_at == cleanup_after
+                            and persisted.completed_at is None
+                            and persisted.last_error == reason
+                        )
+
+                    transition_matches = cleanup_transition_matches
                 else:
+                    reason = "partial or mismatched finalization facts"
                     intent.state = ObjectWriteState.MANUAL_REVIEW
                     intent.referenced_at = None
                     intent.cleanup_after = None
-                    intent.lease_owner = None
-                    intent.lease_expires_at = None
                     intent.completed_at = now
-                    intent.last_error = "partial or mismatched finalization facts"
-                await session.commit()
+                    intent.last_error = reason
+
+                    def manual_transition_matches(
+                        persisted: DocumentObjectWriteIntent,
+                    ) -> bool:
+                        return (
+                            persisted.state is ObjectWriteState.MANUAL_REVIEW
+                            and persisted.referenced_at is None
+                            and persisted.cleanup_after is None
+                            and persisted.completed_at == now
+                            and persisted.last_error == reason
+                        )
+
+                    transition_matches = manual_transition_matches
+                await _commit_intent_transition(
+                    session,
+                    session_factory=session_factory,
+                    identity=identity,
+                    transition_matches=transition_matches,
+                )
             return None
     except ObjectWriteUnavailableError:
         raise
@@ -503,7 +542,14 @@ async def _mark_object_verified(
         await session.commit()
     except BaseException as error:
         await _best_effort_rollback(session)
-        persisted = await _read_intent(session_factory=session_factory, identity=identity)
+        try:
+            persisted = await _read_intent(session_factory=session_factory, identity=identity)
+        except ObjectWriteUnavailableError:
+            if isinstance(error, asyncio.CancelledError):
+                raise error from None
+            raise
+        if isinstance(error, asyncio.CancelledError):
+            raise error from None
         if (
             persisted is not None
             and _intent_matches(persisted, identity)
@@ -512,8 +558,6 @@ async def _mark_object_verified(
             and persisted.lease_expires_at is None
         ):
             return
-        if isinstance(error, asyncio.CancelledError):
-            raise error
         raise ObjectWriteUnavailableError("Object verification outcome is unavailable") from None
 
 
@@ -524,7 +568,14 @@ async def _commit_reservation(session: AsyncSession, *, identity: ObjectWriteIde
         await _best_effort_rollback(session)
         factory = _authoritative_session_factory(session)
         if factory is not None:
-            persisted = await _read_intent(session_factory=factory, identity=identity)
+            try:
+                persisted = await _read_intent(session_factory=factory, identity=identity)
+            except ObjectWriteUnavailableError:
+                if isinstance(error, asyncio.CancelledError):
+                    raise error from None
+                raise
+            if isinstance(error, asyncio.CancelledError):
+                raise error from None
             if (
                 persisted is not None
                 and _intent_matches(persisted, identity)
@@ -534,7 +585,7 @@ async def _commit_reservation(session: AsyncSession, *, identity: ObjectWriteIde
             ):
                 return
         if isinstance(error, asyncio.CancelledError):
-            raise error
+            raise error from None
         if isinstance(error, IntegrityError):
             raise ObjectWriteConflictError(
                 "A document write is already active for this family"
@@ -572,14 +623,29 @@ async def _record_manual_review(
             )
             if intent is None or not _intent_matches(intent, identity):
                 return
+            if not _intent_is_unleased(intent):
+                raise ObjectWriteUnavailableError(
+                    "Object conflict writeback is leased by the reconciler"
+                )
+            reason = reason[:1000]
+            completed_at = datetime.now(UTC)
             intent.state = ObjectWriteState.MANUAL_REVIEW
             intent.referenced_at = None
             intent.cleanup_after = None
-            intent.lease_owner = None
-            intent.lease_expires_at = None
-            intent.completed_at = datetime.now(UTC)
-            intent.last_error = reason[:1000]
-            await session.commit()
+            intent.completed_at = completed_at
+            intent.last_error = reason
+            await _commit_intent_transition(
+                session,
+                session_factory=session_factory,
+                identity=identity,
+                transition_matches=lambda persisted: (
+                    persisted.state is ObjectWriteState.MANUAL_REVIEW
+                    and persisted.referenced_at is None
+                    and persisted.cleanup_after is None
+                    and persisted.completed_at == completed_at
+                    and persisted.last_error == reason
+                ),
+            )
     except Exception:
         raise ObjectWriteUnavailableError("Object conflict writeback is unavailable") from None
 
@@ -681,6 +747,7 @@ def _complete_reference_matches(
         or job is None
         or outbox is None
         or intent.state is not ObjectWriteState.REFERENCED
+        or not _intent_is_unleased(intent)
         or not _intent_matches(intent, identity)
     ):
         return False
@@ -731,6 +798,10 @@ def _intent_matches(intent: DocumentObjectWriteIntent, identity: ObjectWriteIden
         and intent.file_size_bytes == identity.file_size_bytes
         and intent.mime_type == identity.mime_type
     )
+
+
+def _intent_is_unleased(intent: DocumentObjectWriteIntent) -> bool:
+    return intent.lease_owner is None and intent.lease_expires_at is None
 
 
 def _stored_object_matches(stored: StoredObject, *, identity: ObjectWriteIdentity) -> bool:
@@ -790,5 +861,34 @@ def _authoritative_session_factory(
 async def _best_effort_rollback(session: AsyncSession) -> None:
     try:
         await session.rollback()
-    except Exception:
+    except BaseException:
         pass
+
+
+async def _commit_intent_transition(
+    session: AsyncSession,
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    identity: ObjectWriteIdentity,
+    transition_matches: Callable[[DocumentObjectWriteIntent], bool],
+) -> None:
+    try:
+        await session.commit()
+    except BaseException as error:
+        await _best_effort_rollback(session)
+        try:
+            persisted = await _read_intent(session_factory=session_factory, identity=identity)
+        except ObjectWriteUnavailableError:
+            if isinstance(error, asyncio.CancelledError):
+                raise error from None
+            raise
+        if isinstance(error, asyncio.CancelledError):
+            raise error from None
+        if (
+            persisted is not None
+            and _intent_matches(persisted, identity)
+            and _intent_is_unleased(persisted)
+            and transition_matches(persisted)
+        ):
+            return
+        raise ObjectWriteUnavailableError("Intent transition outcome is unavailable") from None
