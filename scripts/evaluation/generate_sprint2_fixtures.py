@@ -133,8 +133,9 @@ def _write_docx(path: Path) -> None:
     document.core_properties.modified = FIXED_TIME
     document.add_heading(f"{POLICY_CODE} / {DEVICE}", level=1)
     for line in MARKDOWN.splitlines():
-        if line.startswith("S2-"):
-            document.add_paragraph(line)
+        normalized = line.removeprefix("- ")
+        if normalized.startswith("S2-"):
+            document.add_paragraph(normalized)
     document.save(path)
     _normalize_zip(path)
 
