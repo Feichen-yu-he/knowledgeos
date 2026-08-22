@@ -106,6 +106,47 @@ SPRINT3_DISTRIBUTIONS = {
     },
 }
 
+SPRINT2_EXPECTED_FIELDS = {
+    "parsing": {"anchors", "format", "min_segments"},
+    "chunk_integrity": {
+        "ordered_anchors",
+        "min_chunks",
+        "max_chunks",
+        "overlap_range",
+        "required_location_fields",
+        "content_hash",
+    },
+    "quality_score": {"score_range", "monotonic_pair_id", "monotonic_relation"},
+    "dedup": {"dedup_relation", "scope", "should_match"},
+    "parent_child": {"no_orphan", "parent_retrievable", "min_children"},
+    "ocr_unavailable": {"error_code", "chunks", "index_calls"},
+}
+SPRINT2_FORBIDDEN_FIELDS = {category: {"anchors"} for category in SPRINT2_EXPECTED_FIELDS}
+SPRINT2_PARAMETER_FIELDS = {
+    "parsing": set(),
+    "chunk_integrity": {"target_size", "overlap"},
+    "quality_score": {"profile"},
+    "dedup": {"comparison_fixture"},
+    "parent_child": {"parent_size", "child_size"},
+    "ocr_unavailable": {"ocr_engine", "retry"},
+}
+SPRINT2_REQUIRED_PARAMETER_FIELDS = {
+    "parsing": set(),
+    "chunk_integrity": {"target_size", "overlap"},
+    "quality_score": {"profile"},
+    "dedup": {"comparison_fixture"},
+    "parent_child": {"parent_size", "child_size"},
+    "ocr_unavailable": {"ocr_engine"},
+}
+SPRINT2_OPERATIONS = {
+    "parsing": {"parse_document"},
+    "chunk_integrity": {"chunk_document"},
+    "quality_score": {"score_quality"},
+    "dedup": {"detect_duplicate"},
+    "parent_child": {"build_parent_child"},
+    "ocr_unavailable": {"parse_document", "ingest_document"},
+}
+
 SPRINT2_FIELDS = {
     "id",
     "split",
@@ -205,6 +246,32 @@ def validate_sprint2_records(
             issues.append(_issue(record, "expected must be an object"))
         if not isinstance(record.value.get("forbidden"), dict):
             issues.append(_issue(record, "forbidden must be an object"))
+        if category in SPRINT2_EXPECTED_FIELDS:
+            if record.value.get("operation") not in SPRINT2_OPERATIONS[category]:
+                issues.append(_issue(record, f"operation is invalid for {category}"))
+            issues.extend(
+                _mapping_shape_issues(
+                    record,
+                    "parameters",
+                    SPRINT2_PARAMETER_FIELDS[category],
+                    required=SPRINT2_REQUIRED_PARAMETER_FIELDS[category],
+                )
+            )
+            issues.extend(
+                _mapping_shape_issues(
+                    record,
+                    "expected",
+                    SPRINT2_EXPECTED_FIELDS[category],
+                )
+            )
+            issues.extend(
+                _mapping_shape_issues(
+                    record,
+                    "forbidden",
+                    SPRINT2_FORBIDDEN_FIELDS[category],
+                )
+            )
+            issues.extend(_sprint2_semantic_issues(record, category))
     issues.extend(_distribution_issues(records, expected_distribution, expected_split))
     return issues
 
@@ -303,6 +370,145 @@ def _non_empty_string_list(value: object) -> bool:
         isinstance(value, list)
         and bool(value)
         and all(isinstance(item, str) and item for item in value)
+    )
+
+
+def _mapping_shape_issues(
+    record: JsonlRecord,
+    field: str,
+    allowed: set[str],
+    *,
+    required: set[str] | None = None,
+) -> list[ValidationIssue]:
+    value = record.value.get(field)
+    if not isinstance(value, dict):
+        return []
+    issues: list[ValidationIssue] = []
+    for name in sorted(set(value) - allowed):
+        issues.append(_issue(record, f"unknown {field} field: {name}"))
+    required_fields = allowed if required is None else required
+    for name in sorted(required_fields - set(value)):
+        issues.append(_issue(record, f"missing {field} field: {name}"))
+    return issues
+
+
+def _sprint2_semantic_issues(record: JsonlRecord, category: str) -> list[ValidationIssue]:
+    expected = record.value.get("expected")
+    forbidden = record.value.get("forbidden")
+    parameters = record.value.get("parameters")
+    if (
+        not isinstance(expected, dict)
+        or not isinstance(forbidden, dict)
+        or not isinstance(parameters, dict)
+    ):
+        return []
+    issues: list[ValidationIssue] = []
+    if not _string_list(forbidden.get("anchors")):
+        issues.append(_issue(record, "forbidden.anchors must be an array of strings"))
+    if category == "parsing":
+        if not _non_empty_string_list(expected.get("anchors")):
+            issues.append(_issue(record, "expected.anchors must contain evidence anchors"))
+        if not isinstance(expected.get("format"), str) or not expected.get("format"):
+            issues.append(_issue(record, "expected.format must be a non-empty string"))
+        if not _positive_int(expected.get("min_segments")):
+            issues.append(_issue(record, "expected.min_segments must be positive"))
+    elif category == "chunk_integrity":
+        if not _bounded_int(parameters.get("target_size"), minimum=500, maximum=800):
+            issues.append(_issue(record, "parameters.target_size must be within 500..800"))
+        if not _bounded_int(parameters.get("overlap"), minimum=80, maximum=150):
+            issues.append(_issue(record, "parameters.overlap must be within 80..150"))
+        if not _non_empty_string_list(expected.get("ordered_anchors")):
+            issues.append(_issue(record, "expected.ordered_anchors must be non-empty"))
+        if not _positive_int(expected.get("min_chunks")):
+            issues.append(_issue(record, "expected.min_chunks must be positive"))
+        if not _positive_int(expected.get("max_chunks")):
+            issues.append(_issue(record, "expected.max_chunks must be positive"))
+        if expected.get("content_hash") != "sha256":
+            issues.append(_issue(record, "expected.content_hash must be sha256"))
+        if not _two_int_range(expected.get("overlap_range"), minimum=0):
+            issues.append(_issue(record, "expected.overlap_range must be an ordered integer range"))
+        if not _non_empty_string_list(expected.get("required_location_fields")):
+            issues.append(_issue(record, "expected.required_location_fields must be non-empty"))
+    elif category == "quality_score":
+        if parameters.get("profile") not in {"complete", "sparse", "structured_table"}:
+            issues.append(_issue(record, "parameters.profile is invalid"))
+        if not _number_range(expected.get("score_range"), minimum=0, maximum=1):
+            issues.append(_issue(record, "expected.score_range must be within 0..1"))
+        if not isinstance(
+            expected.get("monotonic_pair_id"), str
+        ) or not _SPRINT2_ID_PATTERN.fullmatch(expected["monotonic_pair_id"]):
+            issues.append(_issue(record, "expected.monotonic_pair_id must be a case id"))
+        if expected.get("monotonic_relation") not in {"gt", "gte", "lt", "lte"}:
+            issues.append(_issue(record, "expected.monotonic_relation is invalid"))
+    elif category == "dedup":
+        if not _safe_fixture(
+            parameters.get("comparison_fixture"),
+            "docs/evaluation/fixtures/sprint2",
+        ):
+            issues.append(_issue(record, "parameters.comparison_fixture is invalid"))
+        if expected.get("dedup_relation") not in {"exact", "near", "unrelated"}:
+            issues.append(_issue(record, "expected.dedup_relation is invalid"))
+        if expected.get("scope") not in {
+            "same_tenant_kb",
+            "different_tenant",
+            "different_kb",
+            "document_family",
+        }:
+            issues.append(_issue(record, "expected.scope is invalid"))
+        if not isinstance(expected.get("should_match"), bool):
+            issues.append(_issue(record, "expected.should_match must be boolean"))
+    elif category == "parent_child":
+        if not _positive_int(parameters.get("parent_size")):
+            issues.append(_issue(record, "parameters.parent_size must be positive"))
+        if not _positive_int(parameters.get("child_size")):
+            issues.append(_issue(record, "parameters.child_size must be positive"))
+        if expected.get("no_orphan") is not True:
+            issues.append(_issue(record, "expected.no_orphan must be true"))
+        if expected.get("parent_retrievable") is not False:
+            issues.append(_issue(record, "expected.parent_retrievable must be false"))
+        if not _positive_int(expected.get("min_children")):
+            issues.append(_issue(record, "expected.min_children must be positive"))
+    elif category == "ocr_unavailable":
+        if parameters.get("ocr_engine") != "unavailable":
+            issues.append(_issue(record, "parameters.ocr_engine must be unavailable"))
+        if "retry" in parameters and not isinstance(parameters["retry"], bool):
+            issues.append(_issue(record, "parameters.retry must be boolean"))
+        if expected.get("error_code") != "ocr_unavailable":
+            issues.append(_issue(record, "expected.error_code must be ocr_unavailable"))
+        if expected.get("chunks") != 0 or expected.get("index_calls") != 0:
+            issues.append(
+                _issue(record, "OCR unavailable must produce zero chunks and index calls")
+            )
+    return issues
+
+
+def _string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _bounded_int(value: object, *, minimum: int, maximum: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and minimum <= value <= maximum
+
+
+def _two_int_range(value: object, *, minimum: int) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(isinstance(item, int) and not isinstance(item, bool) for item in value)
+        and minimum <= value[0] <= value[1]
+    )
+
+
+def _number_range(value: object, *, minimum: float, maximum: float) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)
+        and minimum <= value[0] <= value[1] <= maximum
     )
 
 
