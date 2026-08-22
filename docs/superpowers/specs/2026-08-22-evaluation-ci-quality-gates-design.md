@@ -1,8 +1,11 @@
 # KnowledgeOS Evaluation and CI Quality Gates Design
 
-**Status:** Approved for implementation planning  
-**Date:** 2026-08-22  
-**Authoritative implementation base:** `main@3c51c2d1961cc2747bd2dcbadce4383e4380b96f`  
+**Status:** Approved for implementation planning
+
+**Date:** 2026-08-22
+
+**Authoritative implementation base:** `main@3c51c2d1961cc2747bd2dcbadce4383e4380b96f`
+
 **Source proposal:** [Sprint 0–3 评测与 CI 质量门禁提案](../../evaluation/ci-quality-gates-proposal.md)
 
 ## 1. Purpose
