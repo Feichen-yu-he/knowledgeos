@@ -27,7 +27,7 @@ def _check_constraint_names(table_name: str) -> set[str]:
 
 
 def test_metadata_includes_all_domain_tables() -> None:
-    assert len(ALL_MODELS) == 16
+    assert len(ALL_MODELS) == 17
     assert set(Base.metadata.tables) == {
         "tenants",
         "users",
@@ -40,6 +40,7 @@ def test_metadata_includes_all_domain_tables() -> None:
         "document_chunks",
         "ingestion_jobs",
         "ingestion_job_outbox",
+        "document_object_write_intents",
         "conversations",
         "messages",
         "rag_runs",
@@ -69,6 +70,16 @@ def test_metadata_includes_all_domain_tables() -> None:
             "last_published_at",
             "completed_at",
             "last_attempt_at",
+        ),
+        "document_object_write_intents": (
+            "created_at",
+            "next_attempt_at",
+            "lease_expires_at",
+            "last_attempt_at",
+            "object_verified_at",
+            "referenced_at",
+            "cleanup_after",
+            "completed_at",
         ),
         "conversations": ("created_at", "updated_at"),
         "messages": ("created_at",),
