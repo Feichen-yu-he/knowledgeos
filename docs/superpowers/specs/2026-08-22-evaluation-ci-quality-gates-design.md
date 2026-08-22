@@ -42,7 +42,7 @@ The successful outcome of this work is a trustworthy gate and report. A real v6 
 
 ### 2.2 Out of scope
 
-- Running Sprint 3 `final` during implementation or debugging.
+- Running Sprint 2 or Sprint 3 `final` during implementation or debugging.
 - Automatically scheduling recurring paid validation runs. A schedule requires separate approval because it creates ongoing cost.
 - Changing prompts, thresholds, Query Understanding, evidence decisions, retrieval, parsing, OCR wiring, authorization, or any other business behavior in response to failures.
 - Merging the unmerged project-status or object-storage branches into this branch.
@@ -215,12 +215,12 @@ All evaluation CLIs accept:
 
 ```text
 --manifest <path>
---split dev|validation|final|all
+--split dev|validation|final
 --requested-commit <40-char-sha>
 --output-dir <path>
 ```
 
-Deterministic CI uses `--split all`. The real runner accepts `dev`, `validation`, or `final`; `final` additionally requires `EVALUATION_FINAL_APPROVED=true`, which is supplied only by the protected workflow environment. The local implementation run uses `validation`.
+Deterministic CI invokes `dev` and `validation` separately. All L1 validators still parse and freeze final, but no L2 case execution consumes final. Any runner invocation with `final` requires `EVALUATION_FINAL_APPROVED=true`, which is supplied only by the protected final workflow environment. The local implementation run uses `validation`.
 
 Exit codes are stable:
 
