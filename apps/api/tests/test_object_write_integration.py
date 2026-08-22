@@ -92,6 +92,18 @@ class RealDatabase:
     knowledge_base_id: UUID
 
 
+class CommitAppliedThenRaisedSession(AsyncSession):
+    async def commit(self) -> None:
+        await super().commit()
+        raise RuntimeError("writer lease commit outcome unknown")
+
+
+class CommitAppliedThenCancelledSession(AsyncSession):
+    async def commit(self) -> None:
+        await super().commit()
+        raise asyncio.CancelledError
+
+
 class BlockingObjectWriteStorage:
     def __init__(self) -> None:
         self.put_started = asyncio.Event()
@@ -569,6 +581,86 @@ async def test_real_expired_writer_lease_is_recoverable_after_request_crash(
     )
 
     assert [item.identity.intent_id for item in claimed] == [reservation.identity.intent_id]
+
+
+@pytest.mark.asyncio
+async def test_real_writer_lease_commit_exception_accepts_only_exact_live_readback(
+    real_database: RealDatabase,
+) -> None:
+    upload = _upload("ambiguous-writer-lease.txt", b"lease commit readback")
+    async with real_database.session_factory() as session:
+        reservation = await reserve_initial_write(
+            session,
+            current_user=real_database.current_user,
+            knowledge_base_id=real_database.knowledge_base_id,
+            upload=upload,
+            security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
+        )
+    ambiguous_factory = async_sessionmaker(
+        real_database.engine,
+        expire_on_commit=False,
+        class_=CommitAppliedThenRaisedSession,
+    )
+    owner = f"api-writer:{reservation.identity.intent_id}"
+
+    async with ambiguous_factory() as session:
+        acquired = await object_write_service._acquire_writer_lease(
+            session,
+            session_factory=real_database.session_factory,
+            identity=reservation.identity,
+            owner=owner,
+            lease_seconds=30,
+        )
+
+    assert acquired == owner
+    async with real_database.session_factory() as session:
+        persisted = await session.get(DocumentObjectWriteIntent, reservation.identity.intent_id)
+    assert persisted is not None
+    assert persisted.lease_owner == owner
+    assert persisted.lease_expires_at is not None
+
+
+@pytest.mark.asyncio
+async def test_real_cancelled_writer_lease_commit_propagates_after_exact_readback(
+    real_database: RealDatabase,
+) -> None:
+    upload = _upload("cancelled-writer-lease.txt", b"cancelled lease commit")
+    async with real_database.session_factory() as session:
+        reservation = await reserve_initial_write(
+            session,
+            current_user=real_database.current_user,
+            knowledge_base_id=real_database.knowledge_base_id,
+            upload=upload,
+            security_level=1,
+            owner=None,
+            effective_date=None,
+            expiry_date=None,
+        )
+    cancelled_factory = async_sessionmaker(
+        real_database.engine,
+        expire_on_commit=False,
+        class_=CommitAppliedThenCancelledSession,
+    )
+    owner = f"api-writer:{reservation.identity.intent_id}"
+
+    with pytest.raises(asyncio.CancelledError):
+        async with cancelled_factory() as session:
+            await object_write_service._acquire_writer_lease(
+                session,
+                session_factory=real_database.session_factory,
+                identity=reservation.identity,
+                owner=owner,
+                lease_seconds=30,
+            )
+
+    async with real_database.session_factory() as session:
+        persisted = await session.get(DocumentObjectWriteIntent, reservation.identity.intent_id)
+    assert persisted is not None
+    assert persisted.lease_owner == owner
+    assert persisted.lease_expires_at is not None
 
 
 @pytest.mark.asyncio
