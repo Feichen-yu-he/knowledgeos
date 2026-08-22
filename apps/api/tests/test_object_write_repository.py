@@ -244,6 +244,47 @@ def _outbox_payload(identity: ObjectWriteIdentity, *, job_type: str = "ingest") 
     }
 
 
+class _ScalarRows:
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[object]:
+        return self._rows
+
+
+class _ReferenceInspectionSession:
+    def __init__(
+        self,
+        *,
+        intent: DocumentObjectWriteIntent,
+        alternate_documents: list[Document],
+    ) -> None:
+        self.intent = intent
+        self.alternate_documents = alternate_documents
+
+    async def __aenter__(self) -> _ReferenceInspectionSession:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def get(self, model: type[object], row_id: UUID) -> object | None:
+        if model is DocumentObjectWriteIntent and row_id == self.intent.id:
+            return self.intent
+        return None
+
+    async def scalars(self, _statement: object) -> _ScalarRows:
+        return _ScalarRows(list(self.alternate_documents))
+
+
+class _ReferenceInspectionSessionFactory:
+    def __init__(self, session: _ReferenceInspectionSession) -> None:
+        self.session = session
+
+    def __call__(self) -> _ReferenceInspectionSession:
+        return self.session
+
+
 async def _seed_reference_facts(
     database: RepositoryDatabase,
     identity: ObjectWriteIdentity,
@@ -542,6 +583,154 @@ async def test_reference_inspection_returns_absent_only_when_all_business_facts_
 
 
 @pytest.mark.asyncio
+async def test_reference_inspection_unit_rejects_alternate_key_reference() -> None:
+    tenant_id = uuid4()
+    knowledge_base_id = uuid4()
+    user_id = uuid4()
+    identity = ObjectWriteIdentity(
+        intent_id=uuid4(),
+        document_id=uuid4(),
+        ingestion_job_id=uuid4(),
+        tenant_id=tenant_id,
+        knowledge_base_id=knowledge_base_id,
+        document_family_id=uuid4(),
+        version=1,
+        source_document_id=None,
+        object_key="tenants/t/knowledge-bases/k/documents/d/v1/document.txt",
+        expected_checksum="a" * 64,
+        file_size_bytes=17,
+        mime_type="text/plain",
+    )
+    intent = DocumentObjectWriteIntent(
+        id=identity.intent_id,
+        document_id=identity.document_id,
+        ingestion_job_id=identity.ingestion_job_id,
+        tenant_id=identity.tenant_id,
+        knowledge_base_id=identity.knowledge_base_id,
+        document_family_id=identity.document_family_id,
+        version=identity.version,
+        source_document_id=None,
+        object_key=identity.object_key,
+        expected_checksum=identity.expected_checksum,
+        file_size_bytes=identity.file_size_bytes,
+        mime_type=identity.mime_type,
+        state=ObjectWriteState.RESERVED,
+        trace_id="unit-reference-inspection",
+    )
+    alternate = Document(
+        id=uuid4(),
+        tenant_id=tenant_id,
+        knowledge_base_id=knowledge_base_id,
+        document_family_id=uuid4(),
+        version=1,
+        is_current=True,
+        status=DocumentStatus.DELETED,
+        source_type=DocumentSourceType.UPLOAD,
+        original_filename="alternate.txt",
+        object_key=identity.object_key,
+        mime_type="text/plain",
+        file_size_bytes=17,
+        checksum="a" * 64,
+        security_level=1,
+        created_by_user_id=user_id,
+        deleted_at=datetime(2026, 8, 22, tzinfo=UTC),
+    )
+    session = _ReferenceInspectionSession(
+        intent=intent,
+        alternate_documents=[alternate],
+    )
+    repository = PostgresObjectWriteRepository(  # type: ignore[arg-type]
+        _ReferenceInspectionSessionFactory(session)
+    )
+
+    inspection = await repository.inspect_reference(intent_id=identity.intent_id)
+
+    assert inspection.status is ReferenceStatus.CONFLICT
+    assert inspection.reason == "another document references the intent object key"
+
+
+@pytest.mark.parametrize(
+    ("namespace_name", "status"),
+    [
+        ("primary", DocumentStatus.UPLOADED),
+        ("primary", DocumentStatus.DELETED),
+        ("secondary", DocumentStatus.UPLOADED),
+        ("secondary", DocumentStatus.DELETED),
+    ],
+)
+@pytest.mark.asyncio
+async def test_reference_inspection_real_postgres_rejects_every_alternate_key_reference(
+    repository_database: RepositoryDatabase,
+    namespace_name: str,
+    status: DocumentStatus,
+) -> None:
+    identity = await _seed_intent(repository_database)
+    namespace = getattr(repository_database, namespace_name)
+    async with repository_database.session_factory.begin() as session:
+        session.add(
+            Document(
+                tenant_id=namespace.tenant_id,
+                knowledge_base_id=namespace.knowledge_base_id,
+                document_family_id=uuid4(),
+                version=1,
+                is_current=True,
+                status=status,
+                source_type=DocumentSourceType.UPLOAD,
+                original_filename="alternate.txt",
+                object_key=identity.object_key,
+                mime_type=identity.mime_type,
+                file_size_bytes=identity.file_size_bytes,
+                checksum=identity.expected_checksum,
+                security_level=1,
+                created_by_user_id=namespace.user_id,
+                deleted_at=(
+                    datetime(2026, 8, 22, tzinfo=UTC) if status is DocumentStatus.DELETED else None
+                ),
+            )
+        )
+    repository = PostgresObjectWriteRepository(repository_database.session_factory)
+
+    inspection = await repository.inspect_reference(intent_id=identity.intent_id)
+
+    assert inspection.status is ReferenceStatus.CONFLICT
+    assert inspection.reason == "another document references the intent object key"
+
+
+@pytest.mark.asyncio
+async def test_reference_inspection_rejects_an_alternate_key_reference_beside_exact_facts(
+    repository_database: RepositoryDatabase,
+) -> None:
+    identity = await _seed_intent(repository_database)
+    await _seed_reference_facts(repository_database, identity)
+    namespace = repository_database.secondary
+    async with repository_database.session_factory.begin() as session:
+        session.add(
+            Document(
+                tenant_id=namespace.tenant_id,
+                knowledge_base_id=namespace.knowledge_base_id,
+                document_family_id=uuid4(),
+                version=1,
+                is_current=True,
+                status=DocumentStatus.UPLOADED,
+                source_type=DocumentSourceType.UPLOAD,
+                original_filename="alternate.txt",
+                object_key=identity.object_key,
+                mime_type=identity.mime_type,
+                file_size_bytes=identity.file_size_bytes,
+                checksum=identity.expected_checksum,
+                security_level=1,
+                created_by_user_id=namespace.user_id,
+            )
+        )
+    repository = PostgresObjectWriteRepository(repository_database.session_factory)
+
+    inspection = await repository.inspect_reference(intent_id=identity.intent_id)
+
+    assert inspection.status is ReferenceStatus.CONFLICT
+    assert inspection.reason == "another document references the intent object key"
+
+
+@pytest.mark.asyncio
 async def test_reference_inspection_accepts_only_the_exact_document_job_and_outbox(
     repository_database: RepositoryDatabase,
 ) -> None:
@@ -635,6 +824,57 @@ async def test_reference_inspection_rejects_every_immutable_reference_mismatch(
 
     assert inspection.status is ReferenceStatus.CONFLICT
     assert inspection.reason is not None
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        "document_size",
+        "document_mime",
+        "outbox_row_tenant_id",
+        "outbox_event_version",
+        "outbox_event_type",
+        "outbox_payload_job_id",
+        "outbox_payload_tenant_id",
+        "outbox_payload_document_id",
+        "outbox_payload_job_type",
+    ],
+)
+@pytest.mark.asyncio
+async def test_reference_inspection_rejects_each_independent_reference_identity_mismatch(
+    repository_database: RepositoryDatabase,
+    mismatch: str,
+) -> None:
+    identity = await _seed_intent(repository_database)
+    await _seed_reference_facts(repository_database, identity)
+    async with repository_database.session_factory.begin() as session:
+        document = await session.get(Document, identity.document_id)
+        outbox = await session.get(IngestionJobOutbox, identity.ingestion_job_id)
+        assert document is not None and outbox is not None
+        if mismatch == "document_size":
+            document.file_size_bytes += 1
+        elif mismatch == "document_mime":
+            document.mime_type = "application/pdf"
+        elif mismatch == "outbox_row_tenant_id":
+            outbox.tenant_id = repository_database.secondary.tenant_id
+        else:
+            payload = dict(outbox.payload)
+            payload_field = mismatch.removeprefix("outbox_").removeprefix("payload_")
+            payload[payload_field] = {
+                "event_version": "999",
+                "event_type": "ingestion_job.wrong",
+                "job_id": str(uuid4()),
+                "tenant_id": str(repository_database.secondary.tenant_id),
+                "document_id": str(uuid4()),
+                "job_type": IngestionJobType.DELETE.value,
+            }[payload_field]
+            outbox.payload = payload
+    repository = PostgresObjectWriteRepository(repository_database.session_factory)
+
+    inspection = await repository.inspect_reference(intent_id=identity.intent_id)
+
+    assert inspection.status is ReferenceStatus.CONFLICT
+    assert inspection.reason == ("document reference facts conflict with the object write intent")
 
 
 @pytest.mark.asyncio

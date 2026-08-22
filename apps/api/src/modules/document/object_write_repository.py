@@ -168,7 +168,21 @@ class PostgresObjectWriteRepository:
             document = await session.get(Document, identity.document_id)
             job = await session.get(IngestionJob, identity.ingestion_job_id)
             outbox = await session.get(IngestionJobOutbox, identity.ingestion_job_id)
+            object_key_references = list(
+                (
+                    await session.scalars(
+                        select(Document)
+                        .where(Document.object_key == identity.object_key)
+                        .order_by(Document.id)
+                    )
+                ).all()
+            )
 
+        if any(reference.id != identity.document_id for reference in object_key_references):
+            return ReferenceInspection(
+                ReferenceStatus.CONFLICT,
+                "another document references the intent object key",
+            )
         if document is None and job is None and outbox is None:
             return ReferenceInspection(ReferenceStatus.ABSENT)
         if document is None or job is None or outbox is None:
