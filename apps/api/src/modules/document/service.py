@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy import and_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.schemas.document import (
     DeletedDocumentResponse,
@@ -20,9 +19,20 @@ from api.schemas.document import (
     LatestIngestionJobResponse,
     UploadedDocumentResponse,
 )
-from clients.object_storage import ObjectStorageClient, ObjectStorageError
+from clients.object_storage import ObjectStorageClient
 from core.config import Settings
-from modules.document.models import Document, DocumentSourceType, DocumentStatus
+from modules.document.models import Document, DocumentStatus
+from modules.document.object_write import (
+    UNRESOLVED_OBJECT_WRITE_STATES,
+    DocumentObjectWriteIntent,
+)
+from modules.document.object_write_service import (
+    ObjectWriteConflictError,
+    bind_object_write_session_factory,
+    reserve_initial_write,
+    reserve_version_write,
+    write_and_finalize,
+)
 from modules.identity.auth_service import CurrentUser
 from modules.ingestion.models import IngestionJob, IngestionJobStatus, IngestionJobType
 from modules.ingestion.outbox import stage_ingestion_outbox
@@ -37,8 +47,7 @@ from modules.knowledge_base.service import (
     KnowledgeBaseNotFoundError,
     has_tenant_management_role,
 )
-
-logger = logging.getLogger(__name__)
+from repositories.session import AsyncSessionLocal
 
 ALLOWED_DOCUMENT_TYPES: dict[str, frozenset[str]] = {
     ".pdf": frozenset({"application/pdf"}),
@@ -135,94 +144,30 @@ async def upload_document(
     owner: str | None,
     effective_date: date | None,
     expiry_date: date | None,
+    session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
 ) -> UploadedDocumentResponse:
-    """Store an object then atomically persist its document metadata and queued ingest job."""
-    knowledge_base, member_role = await _get_visible_knowledge_base(
-        session, current_user=current_user, knowledge_base_id=knowledge_base_id
-    )
-    if not _can_upload(current_user=current_user, member_role=member_role):
-        raise KnowledgeBaseForbiddenError
-
-    owner = _normalize_governance_owner(owner)
-    _validate_governance_dates(effective_date, expiry_date)
-
-    document_id = uuid4()
-    document_family_id = uuid4()
-    object_key = build_document_object_key(
-        tenant_id=current_user.auth.tenant_id,
-        knowledge_base_id=knowledge_base.id,
-        document_id=document_id,
-        version=1,
-        safe_filename=upload.safe_filename,
-    )
-    try:
-        await object_storage.put_bytes(
-            key=object_key, content=upload.content, content_type=upload.mime_type
-        )
-    except ObjectStorageError:
-        logger.exception(
-            "document_object_upload_failed trace_id=%s tenant_id=%s knowledge_base_id=%s",
-            current_user.auth.trace_id,
-            current_user.auth.tenant_id,
-            knowledge_base_id,
-        )
-        raise
-
-    document = Document(
-        id=document_id,
-        tenant_id=current_user.auth.tenant_id,
-        knowledge_base_id=knowledge_base.id,
-        document_family_id=document_family_id,
-        version=1,
-        is_current=True,
-        status=DocumentStatus.UPLOADED,
-        source_type=DocumentSourceType.UPLOAD,
-        original_filename=upload.original_filename,
-        object_key=object_key,
-        mime_type=upload.mime_type,
-        file_size_bytes=len(upload.content),
-        # Sprint 0 stores the lowercase SHA-256 digest in the legacy checksum field.
-        checksum=upload.checksum,
-        created_by_user_id=current_user.auth.user_id,
+    """Reserve, write, and finalize an initial document without request-path deletion."""
+    bind_object_write_session_factory(session, session_factory)
+    reservation = await reserve_initial_write(
+        session,
+        current_user=current_user,
+        knowledge_base_id=knowledge_base_id,
+        upload=upload,
         security_level=security_level,
         owner=owner,
         effective_date=effective_date,
         expiry_date=expiry_date,
     )
-    job = IngestionJob(
-        tenant_id=current_user.auth.tenant_id,
-        document_id=document.id,
-        job_type=IngestionJobType.INGEST,
-        status=IngestionJobStatus.QUEUED,
-        current_stage="uploaded",
-        progress=0,
-        retry_count=0,
-        max_retries=3,
+    finalized = await write_and_finalize(
+        session,
+        session_factory=session_factory,
+        reservation=reservation,
+        upload=upload,
+        object_storage=object_storage,
     )
-    try:
-        session.add_all([document, job])
-        await session.flush()
-        stage_ingestion_outbox(
-            session,
-            job=job,
-            security_level=document.security_level,
-            trace_id=current_user.auth.trace_id,
-            occurred_at=datetime.now(UTC),
-        )
-        await session.flush()
-        await session.commit()
-    except Exception as error:
-        await session.rollback()
-        await _compensate_object_upload(
-            object_storage=object_storage,
-            object_key=object_key,
-            current_user=current_user,
-            cause=error,
-        )
-        raise
-
     return UploadedDocumentResponse(
-        document=_to_document_response(document), ingestion_job=_to_ingestion_job_response(job)
+        document=_to_document_response(finalized.document),
+        ingestion_job=_to_ingestion_job_response(finalized.ingestion_job),
     )
 
 
@@ -237,6 +182,7 @@ async def create_document_version(
     owner: str | None,
     effective_date: date | None,
     expiry_date: date | None,
+    session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
 ) -> UploadedDocumentResponse:
     """Upload a non-current replacement that becomes current only after worker finalization.
 
@@ -244,131 +190,30 @@ async def create_document_version(
     processing.  A failed candidate deliberately stays in history as non-current evidence of the
     attempt and can be retried or replaced by a later version.
     """
-    source = await session.scalar(
-        select(Document)
-        .where(
-            Document.id == document_id,
-            Document.tenant_id == current_user.auth.tenant_id,
-        )
-        .with_for_update()
-    )
-    if source is None:
-        raise DocumentNotFoundError
-    _, member_role = await _get_visible_knowledge_base(
-        session,
-        current_user=current_user,
-        knowledge_base_id=source.knowledge_base_id,
-    )
-    if not _can_upload(current_user=current_user, member_role=member_role):
-        raise KnowledgeBaseForbiddenError
-
-    # Governance metadata is inherited from the current version unless the request
-    # supplies a value (or an explicit blank owner, which clears it).
-    owner = source.owner if owner is None else _normalize_governance_owner(owner)
-    effective_date = source.effective_date if effective_date is None else effective_date
-    expiry_date = source.expiry_date if expiry_date is None else expiry_date
-    _validate_governance_dates(effective_date, expiry_date)
-
-    if not source.is_current:
-        raise DocumentVersionConflictError("Only the current document version can be replaced")
-    if source.status not in {DocumentStatus.READY, DocumentStatus.FAILED}:
-        raise DocumentVersionConflictError("Document is not eligible for a replacement version")
-
-    family_documents = list(
-        (
-            await session.scalars(
-                select(Document)
-                .where(
-                    Document.tenant_id == source.tenant_id,
-                    Document.knowledge_base_id == source.knowledge_base_id,
-                    Document.document_family_id == source.document_family_id,
-                )
-                .with_for_update()
-            )
-        ).all()
-    )
-    if any(
-        not item.is_current and item.status in {DocumentStatus.UPLOADED, DocumentStatus.PROCESSING}
-        for item in family_documents
-    ):
-        raise DocumentVersionConflictError("A replacement version is already being processed")
-
-    next_version = max(item.version for item in family_documents) + 1
-    replacement_id = uuid4()
-    object_key = build_document_object_key(
-        tenant_id=current_user.auth.tenant_id,
-        knowledge_base_id=source.knowledge_base_id,
-        document_id=replacement_id,
-        version=next_version,
-        safe_filename=upload.safe_filename,
-    )
     try:
-        await object_storage.put_bytes(
-            key=object_key, content=upload.content, content_type=upload.mime_type
-        )
-    except ObjectStorageError:
-        logger.exception(
-            "document_version_object_upload_failed trace_id=%s tenant_id=%s document_id=%s",
-            current_user.auth.trace_id,
-            current_user.auth.tenant_id,
-            source.id,
-        )
-        raise
-
-    replacement = Document(
-        id=replacement_id,
-        tenant_id=current_user.auth.tenant_id,
-        knowledge_base_id=source.knowledge_base_id,
-        document_family_id=source.document_family_id,
-        version=next_version,
-        is_current=False,
-        status=DocumentStatus.UPLOADED,
-        source_type=DocumentSourceType.UPLOAD,
-        original_filename=upload.original_filename,
-        object_key=object_key,
-        mime_type=upload.mime_type,
-        file_size_bytes=len(upload.content),
-        checksum=upload.checksum,
-        created_by_user_id=current_user.auth.user_id,
-        security_level=security_level,
-        owner=owner,
-        effective_date=effective_date,
-        expiry_date=expiry_date,
-    )
-    job = IngestionJob(
-        tenant_id=current_user.auth.tenant_id,
-        document_id=replacement.id,
-        job_type=IngestionJobType.INGEST,
-        status=IngestionJobStatus.QUEUED,
-        current_stage="uploaded",
-        progress=0,
-        retry_count=0,
-        max_retries=3,
-    )
-    try:
-        session.add_all([replacement, job])
-        await session.flush()
-        stage_ingestion_outbox(
+        bind_object_write_session_factory(session, session_factory)
+        reservation = await reserve_version_write(
             session,
-            job=job,
-            security_level=replacement.security_level,
-            trace_id=current_user.auth.trace_id,
-            occurred_at=datetime.now(UTC),
-        )
-        await session.flush()
-        await session.commit()
-    except Exception as error:
-        await session.rollback()
-        await _compensate_object_upload(
-            object_storage=object_storage,
-            object_key=object_key,
             current_user=current_user,
-            cause=error,
+            document_id=document_id,
+            upload=upload,
+            security_level=security_level,
+            owner=owner,
+            effective_date=effective_date,
+            expiry_date=expiry_date,
         )
-        raise
-
+        finalized = await write_and_finalize(
+            session,
+            session_factory=session_factory,
+            reservation=reservation,
+            upload=upload,
+            object_storage=object_storage,
+        )
+    except ObjectWriteConflictError as error:
+        raise DocumentVersionConflictError(str(error)) from None
     return UploadedDocumentResponse(
-        document=_to_document_response(replacement), ingestion_job=_to_ingestion_job_response(job)
+        document=_to_document_response(finalized.document),
+        ingestion_job=_to_ingestion_job_response(finalized.ingestion_job),
     )
 
 
@@ -514,6 +359,17 @@ async def delete_document(
     if not _can_upload(current_user=current_user, member_role=member_role):
         raise KnowledgeBaseForbiddenError
 
+    unresolved_intent_id = await session.scalar(
+        select(DocumentObjectWriteIntent.id).where(
+            DocumentObjectWriteIntent.tenant_id == document.tenant_id,
+            DocumentObjectWriteIntent.knowledge_base_id == document.knowledge_base_id,
+            DocumentObjectWriteIntent.document_family_id == document.document_family_id,
+            DocumentObjectWriteIntent.state.in_(UNRESOLVED_OBJECT_WRITE_STATES),
+        )
+    )
+    if unresolved_intent_id is not None:
+        raise DocumentDeleteConflictError("Document family has an unresolved object write")
+
     if document.status is DocumentStatus.DELETED:
         delete_job = await _latest_delete_job(session, document=document)
         if delete_job is None:
@@ -630,34 +486,6 @@ def _can_upload(*, current_user: CurrentUser, member_role: KnowledgeBaseMemberRo
     }
 
 
-async def _compensate_object_upload(
-    *,
-    object_storage: ObjectStorageClient,
-    object_key: str,
-    current_user: CurrentUser,
-    cause: Exception,
-) -> None:
-    try:
-        await object_storage.delete_object(key=object_key)
-    except ObjectStorageError:
-        logger.exception(
-            "document_object_cleanup_failed trace_id=%s tenant_id=%s object_key=%s db_error=%s",
-            current_user.auth.trace_id,
-            current_user.auth.tenant_id,
-            object_key,
-            type(cause).__name__,
-        )
-    else:
-        logger.warning(
-            "document_database_write_failed_object_cleaned trace_id=%s tenant_id=%s object_key=%s "
-            "db_error=%s",
-            current_user.auth.trace_id,
-            current_user.auth.tenant_id,
-            object_key,
-            type(cause).__name__,
-        )
-
-
 def _safe_filename(filename: str) -> str:
     basename = Path(filename).name.strip()
     safe_characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
@@ -673,18 +501,6 @@ def _canonical_mime_type(suffix: str, uploaded_mime_type: str) -> str:
     if uploaded_mime_type != "application/octet-stream":
         return uploaded_mime_type
     return _CANONICAL_MIME_TYPES.get(suffix, "application/octet-stream")
-
-
-def _normalize_governance_owner(owner: str | None) -> str | None:
-    if owner is None:
-        return None
-    normalized = owner.strip()
-    return normalized or None
-
-
-def _validate_governance_dates(effective_date: date | None, expiry_date: date | None) -> None:
-    if effective_date is not None and expiry_date is not None and expiry_date < effective_date:
-        raise DocumentValidationError("expiry_date must not be earlier than effective_date")
 
 
 def _to_document_response(document: Document) -> DocumentResponse:

@@ -21,6 +21,10 @@ from clients.object_storage import (
     get_object_storage_client,
 )
 from core.config import get_settings
+from modules.document.object_write_service import (
+    ObjectWriteConflictError,
+    ObjectWriteUnavailableError,
+)
 from modules.document.service import (
     DocumentDeleteConflictError,
     DocumentNotFoundError,
@@ -86,11 +90,13 @@ async def post_knowledge_base_document(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from None
+    except ObjectWriteConflictError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from None
     except ObjectStorageConfigurationError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Object storage is unavailable"
         ) from None
-    except ObjectStorageError:
+    except (ObjectStorageError, ObjectWriteUnavailableError):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Object storage is unavailable"
         ) from None
@@ -194,7 +200,7 @@ async def post_document_version(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Object storage is unavailable"
         ) from None
-    except ObjectStorageError:
+    except (ObjectStorageError, ObjectWriteUnavailableError):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Object storage is unavailable"
         ) from None

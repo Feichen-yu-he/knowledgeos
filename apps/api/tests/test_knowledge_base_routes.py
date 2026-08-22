@@ -17,11 +17,16 @@ from sqlalchemy.exc import OperationalError
 
 from api.schemas.document import IngestionJobResponse
 from clients.ingestion_queue import get_ingestion_queue
-from clients.object_storage import ObjectStorageError, get_object_storage_client
+from clients.object_storage import ObjectStorageError, StoredObject, get_object_storage_client
 from core.config import get_settings
 from core.security import create_access_token
 from main import app
 from modules.document.models import Document, DocumentSourceType, DocumentStatus
+from modules.document.object_write import (
+    DocumentObjectWriteIntent,
+    ObjectWriteState,
+)
+from modules.document.object_write_service import ObjectWriteUnavailableError
 from modules.document.service import (
     DocumentRetryConflictError,
     retry_document_ingestion,
@@ -278,6 +283,13 @@ async def knowledge_base_test_data(isolated_infrastructure: None) -> KnowledgeBa
                     ).all()
                 )
                 await session.execute(
+                    delete(DocumentObjectWriteIntent).where(
+                        DocumentObjectWriteIntent.tenant_id.in_(
+                            [data.tenant_id, data.other_tenant_id]
+                        )
+                    )
+                )
+                await session.execute(
                     delete(IngestionJobOutbox).where(
                         IngestionJobOutbox.tenant_id.in_([data.tenant_id, data.other_tenant_id])
                     )
@@ -357,6 +369,48 @@ async def _ingestion_events() -> list[tuple[str, dict[str, str]]]:
         return await queue._redis.xrange(queue.stream_name)  # noqa: SLF001
     finally:
         await queue.close()
+
+
+class _BlockingObjectStorage:
+    def __init__(self) -> None:
+        self.put_started = asyncio.Event()
+        self.release_put = asyncio.Event()
+        self.delete_calls: list[str] = []
+
+    async def put_bytes_if_absent(
+        self,
+        *,
+        key: str,
+        content: bytes,
+        content_type: str,
+        checksum_sha256: str,
+    ) -> StoredObject:
+        del key, content_type
+        self.put_started.set()
+        await self.release_put.wait()
+        return StoredObject(
+            content_length=len(content),
+            etag="blocking-test-etag",
+            checksum_sha256=checksum_sha256,
+        )
+
+    async def delete_object(self, *, key: str) -> None:
+        self.delete_calls.append(key)
+
+
+class _TrackingObjectStorage:
+    def __init__(self, wrapped: object) -> None:
+        self.wrapped = wrapped
+        self.delete_calls: list[str] = []
+
+    async def put_bytes_if_absent(self, **kwargs: object) -> StoredObject:
+        return await self.wrapped.put_bytes_if_absent(**kwargs)  # type: ignore[attr-defined]
+
+    async def stat_object(self, *, key: str) -> StoredObject | None:
+        return await self.wrapped.stat_object(key=key)  # type: ignore[attr-defined]
+
+    async def delete_object(self, *, key: str) -> None:
+        self.delete_calls.append(key)
 
 
 def _assert_queued_event(
@@ -645,6 +699,84 @@ async def test_document_listing_hides_soft_deleted_documents(
 
 
 @pytest.mark.asyncio
+async def test_upload_releases_database_locks_before_object_put(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    """A blocked object PUT must not retain the knowledge-base reservation lock."""
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    storage = _BlockingObjectStorage()
+    app.dependency_overrides[get_object_storage_client] = lambda: storage
+    upload_task = asyncio.create_task(
+        knowledge_base_client.post(
+            f"/api/v1/knowledge-bases/{knowledge_base_test_data.admin_knowledge_base_id}/documents",
+            files={"file": ("locks.txt", b"release locks", "text/plain")},
+        )
+    )
+    try:
+        await asyncio.wait_for(storage.put_started.wait(), timeout=5)
+        async with AsyncSessionLocal() as lock_session:
+            locked = await lock_session.scalar(
+                select(KnowledgeBase)
+                .where(KnowledgeBase.id == knowledge_base_test_data.admin_knowledge_base_id)
+                .with_for_update(nowait=True)
+            )
+            assert locked is not None
+            await lock_session.rollback()
+    finally:
+        storage.release_put.set()
+        app.dependency_overrides.pop(get_object_storage_client, None)
+
+    response = await upload_task
+    assert response.status_code == 201
+    assert storage.delete_calls == []
+
+
+@pytest.mark.asyncio
+async def test_version_upload_releases_family_lock_before_object_put(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    """A blocked replacement PUT must not retain the source-document family lock."""
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    storage = _BlockingObjectStorage()
+    app.dependency_overrides[get_object_storage_client] = lambda: storage
+    upload_task = asyncio.create_task(
+        knowledge_base_client.post(
+            f"/api/v1/documents/{knowledge_base_test_data.ready_document_id}/versions",
+            files={"file": ("locks-v2.txt", b"release family lock", "text/plain")},
+        )
+    )
+    try:
+        await asyncio.wait_for(storage.put_started.wait(), timeout=5)
+        async with AsyncSessionLocal() as lock_session:
+            locked = await lock_session.scalar(
+                select(Document)
+                .where(Document.id == knowledge_base_test_data.ready_document_id)
+                .with_for_update(nowait=True)
+            )
+            assert locked is not None
+            await lock_session.rollback()
+        delete_response = await knowledge_base_client.delete(
+            f"/api/v1/documents/{knowledge_base_test_data.ready_document_id}"
+        )
+    finally:
+        storage.release_put.set()
+        app.dependency_overrides.pop(get_object_storage_client, None)
+
+    response = await upload_task
+    assert response.status_code == 201
+    assert delete_response.status_code == 409
+    assert storage.delete_calls == []
+
+
+@pytest.mark.asyncio
 async def test_document_upload_persists_minio_object_document_and_ingestion_job(
     knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
 ) -> None:
@@ -662,6 +794,7 @@ async def test_document_upload_persists_minio_object_document_and_ingestion_job(
 
     assert response.status_code == 201
     payload = response.json()
+    assert set(payload) == {"document", "ingestion_job"}
     assert "checksum" not in payload["document"]
     assert payload["document"] == {
         "id": payload["document"]["id"],
@@ -711,10 +844,19 @@ async def test_document_upload_persists_minio_object_document_and_ingestion_job(
     async with AsyncSessionLocal() as session:
         document = await session.get(Document, UUID(payload["document"]["id"]))
         job = await session.get(IngestionJob, UUID(payload["ingestion_job"]["id"]))
+        persisted_intent = await session.scalar(
+            select(DocumentObjectWriteIntent).where(
+                DocumentObjectWriteIntent.document_id == UUID(payload["document"]["id"])
+            )
+        )
     assert document is not None
     assert document.checksum == hashlib.sha256(content).hexdigest()
     assert job is not None
     assert job.status is IngestionJobStatus.QUEUED
+    assert persisted_intent is not None
+    assert persisted_intent.state is ObjectWriteState.REFERENCED
+    assert persisted_intent.document_id == document.id
+    assert persisted_intent.ingestion_job_id == job.id
     assert await get_object_storage_client().object_exists(key=document.object_key)
     async with AsyncSessionLocal() as session:
         outbox = await session.get(IngestionJobOutbox, UUID(payload["ingestion_job"]["id"]))
@@ -766,6 +908,40 @@ async def test_document_version_upload_preserves_current_source_until_worker_act
     assert version_response.status_code == 201
     assert repeated_response.status_code == 409
     replacement_payload = version_response.json()
+    assert set(replacement_payload) == {"document", "ingestion_job"}
+    assert set(replacement_payload["document"]) == {
+        "id",
+        "knowledge_base_id",
+        "document_family_id",
+        "original_filename",
+        "mime_type",
+        "file_size_bytes",
+        "status",
+        "source_type",
+        "version",
+        "is_current",
+        "owner",
+        "effective_date",
+        "expiry_date",
+        "created_at",
+        "updated_at",
+        "failure_reason",
+    }
+    assert set(replacement_payload["ingestion_job"]) == {
+        "id",
+        "document_id",
+        "job_type",
+        "status",
+        "current_stage",
+        "progress",
+        "retry_count",
+        "max_retries",
+        "error_code",
+        "error_message",
+        "created_at",
+        "started_at",
+        "completed_at",
+    }
     assert replacement_payload["document"]["version"] == 2
     assert replacement_payload["document"]["is_current"] is False
     assert (
@@ -777,12 +953,21 @@ async def test_document_version_upload_preserves_current_source_until_worker_act
     async with AsyncSessionLocal() as session:
         original = await session.get(Document, initial_id)
         replacement = await session.get(Document, UUID(replacement_payload["document"]["id"]))
+        persisted_intent = await session.scalar(
+            select(DocumentObjectWriteIntent).where(
+                DocumentObjectWriteIntent.document_id == UUID(replacement_payload["document"]["id"])
+            )
+        )
     assert (
         original is not None
         and original.is_current is True
         and original.status is DocumentStatus.READY
     )
     assert replacement is not None and replacement.is_current is False
+    assert persisted_intent is not None
+    assert persisted_intent.state is ObjectWriteState.REFERENCED
+    assert persisted_intent.document_id == replacement.id
+    assert persisted_intent.ingestion_job_id == UUID(replacement_payload["ingestion_job"]["id"])
 
     async with AsyncSessionLocal() as session:
         version_outbox = await session.get(
@@ -797,6 +982,40 @@ async def test_document_version_upload_preserves_current_source_until_worker_act
         job_type="ingest",
         security_level=1,
     )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_version_reservations_allow_one_write_and_one_conflict(
+    knowledge_base_client: AsyncClient, knowledge_base_test_data: KnowledgeBaseTestData
+) -> None:
+    _authenticate(
+        knowledge_base_client,
+        user_id=knowledge_base_test_data.admin_user_id,
+        tenant_id=knowledge_base_test_data.tenant_id,
+    )
+    endpoint = f"/api/v1/documents/{knowledge_base_test_data.ready_document_id}/versions"
+
+    first_response, second_response = await asyncio.gather(
+        knowledge_base_client.post(
+            endpoint, files={"file": ("candidate-a.txt", b"candidate a", "text/plain")}
+        ),
+        knowledge_base_client.post(
+            endpoint, files={"file": ("candidate-b.txt", b"candidate b", "text/plain")}
+        ),
+    )
+
+    assert sorted([first_response.status_code, second_response.status_code]) == [201, 409]
+    winner = first_response if first_response.status_code == 201 else second_response
+    payload = winner.json()
+    assert set(payload) == {"document", "ingestion_job"}
+    async with AsyncSessionLocal() as session:
+        persisted_intent = await session.scalar(
+            select(DocumentObjectWriteIntent).where(
+                DocumentObjectWriteIntent.document_id == UUID(payload["document"]["id"])
+            )
+        )
+    assert persisted_intent is not None
+    assert persisted_intent.state is ObjectWriteState.REFERENCED
 
 
 @pytest.mark.asyncio
@@ -1207,7 +1426,7 @@ async def test_concurrent_manual_retries_create_only_one_job_and_outbox(
 
 
 @pytest.mark.asyncio
-async def test_database_failure_compensates_uploaded_object(
+async def test_database_failure_retains_object_and_schedules_intent_cleanup(
     knowledge_base_test_data: KnowledgeBaseTestData,
 ) -> None:
     settings = get_settings()
@@ -1233,20 +1452,22 @@ async def test_database_failure_compensates_uploaded_object(
                 trace_id="database-cleanup-test",
             ),
         )
-        storage = get_object_storage_client()
+        storage = _TrackingObjectStorage(get_object_storage_client())
         cleanup_key: str | None = None
         original_flush = session.flush
 
         async def failing_flush(*args: object, **kwargs: object) -> None:
             nonlocal cleanup_key
-            if session.new:
-                document = next(entity for entity in session.new if isinstance(entity, Document))
+            document = next(
+                (entity for entity in session.new if isinstance(entity, Document)), None
+            )
+            if document is not None:
                 cleanup_key = document.object_key
                 raise RuntimeError("forced database failure")
             await original_flush(*args, **kwargs)
 
         session.flush = failing_flush  # type: ignore[method-assign]
-        with pytest.raises(RuntimeError, match="forced database failure"):
+        with pytest.raises(ObjectWriteUnavailableError):
             await upload_document(
                 session,
                 current_user=current_user,
@@ -1260,11 +1481,21 @@ async def test_database_failure_compensates_uploaded_object(
             )
 
     assert cleanup_key is not None
-    assert not await get_object_storage_client().object_exists(key=cleanup_key)
+    async with AsyncSessionLocal() as session:
+        persisted_intent = await session.scalar(
+            select(DocumentObjectWriteIntent).where(
+                DocumentObjectWriteIntent.object_key == cleanup_key
+            )
+        )
+    assert persisted_intent is not None
+    assert persisted_intent.state is ObjectWriteState.CLEANUP_PENDING
+    assert persisted_intent.cleanup_after is not None
+    assert await get_object_storage_client().object_exists(key=cleanup_key)
+    assert storage.delete_calls == []
 
 
 @pytest.mark.asyncio
-async def test_outbox_flush_failure_rolls_back_document_job_and_uploaded_object(
+async def test_outbox_flush_failure_retains_object_and_schedules_intent_cleanup(
     knowledge_base_test_data: KnowledgeBaseTestData,
 ) -> None:
     upload = await validate_upload(
@@ -1293,6 +1524,7 @@ async def test_outbox_flush_failure_rolls_back_document_job_and_uploaded_object(
         document_id: UUID | None = None
         job_id: UUID | None = None
         object_key: str | None = None
+        storage = _TrackingObjectStorage(get_object_storage_client())
 
         async def fail_when_outbox_is_staged(*args: object, **kwargs: object) -> None:
             nonlocal document_id, job_id, object_key
@@ -1310,13 +1542,13 @@ async def test_outbox_flush_failure_rolls_back_document_job_and_uploaded_object(
                 job_id = job.id
 
         session.flush = fail_when_outbox_is_staged  # type: ignore[method-assign]
-        with pytest.raises(RuntimeError, match="forced outbox failure"):
+        with pytest.raises(ObjectWriteUnavailableError):
             await upload_document(
                 session,
                 current_user=current_user,
                 knowledge_base_id=knowledge_base_test_data.admin_knowledge_base_id,
                 upload=upload,
-                object_storage=get_object_storage_client(),
+                object_storage=storage,  # type: ignore[arg-type]
                 security_level=1,
                 owner=None,
                 effective_date=None,
@@ -1330,7 +1562,16 @@ async def test_outbox_flush_failure_rolls_back_document_job_and_uploaded_object(
         assert await session.get(Document, document_id) is None
         assert await session.get(IngestionJob, job_id) is None
         assert await session.get(IngestionJobOutbox, job_id) is None
-    assert not await get_object_storage_client().object_exists(key=object_key)
+        persisted_intent = await session.scalar(
+            select(DocumentObjectWriteIntent).where(
+                DocumentObjectWriteIntent.document_id == document_id
+            )
+        )
+    assert persisted_intent is not None
+    assert persisted_intent.state is ObjectWriteState.CLEANUP_PENDING
+    assert persisted_intent.cleanup_after is not None
+    assert await get_object_storage_client().object_exists(key=object_key)
+    assert storage.delete_calls == []
 
 
 @pytest.mark.asyncio
