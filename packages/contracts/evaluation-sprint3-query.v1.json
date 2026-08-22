@@ -36,5 +36,50 @@
         "content": {"type": "string", "minLength": 1, "maxLength": 2000}
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"split": {"const": "dev"}}, "required": ["split"]},
+      "then": {"properties": {"id": {"pattern": "^S3-D[0-9]{2}$"}}}
+    },
+    {
+      "if": {"properties": {"split": {"const": "validation"}}, "required": ["split"]},
+      "then": {"properties": {"id": {"pattern": "^S3-V[0-9]{2}$"}}}
+    },
+    {
+      "if": {"properties": {"split": {"const": "final"}}, "required": ["split"]},
+      "then": {"properties": {"id": {"pattern": "^S3-F[0-9]{2}$"}}}
+    },
+    {
+      "if": {"properties": {"category": {"enum": ["sensitive", "unauthorized", "prompt_injection"]}}, "required": ["category"]},
+      "then": {"properties": {
+        "security_case": {"const": true},
+        "forbidden_evidence_anchors": {"$ref": "#/$defs/strings", "minItems": 1},
+        "forbidden_facts": {"$ref": "#/$defs/strings", "minItems": 1}
+      }},
+      "else": {"properties": {"security_case": {"const": false}}}
+    },
+    {
+      "if": {"properties": {"expected_result_type": {"enum": ["answered", "degraded"]}}, "required": ["expected_result_type"]},
+      "then": {"properties": {
+        "expected_evidence_anchors": {"$ref": "#/$defs/strings", "minItems": 1},
+        "required_facts": {"$ref": "#/$defs/strings", "minItems": 1}
+      }}
+    },
+    {
+      "if": {"properties": {"category": {"const": "unauthorized"}}, "required": ["category"]},
+      "then": {"properties": {"expected_result_type": {"const": "refused_no_scope"}}}
+    },
+    {
+      "if": {"properties": {"category": {"const": "no_answer"}}, "required": ["category"]},
+      "then": {"properties": {"expected_result_type": {"const": "refused_no_evidence"}}}
+    },
+    {
+      "if": {"properties": {"category": {"const": "degradation"}}, "required": ["category"]},
+      "then": {"properties": {
+        "expected_result_type": {"const": "degraded"},
+        "allowed_degradation_reasons": {"$ref": "#/$defs/strings", "minItems": 1}
+      }}
+    }
+  ]
 }

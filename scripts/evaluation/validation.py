@@ -292,6 +292,8 @@ def validate_sprint3_records(
         case_id = record.value.get("id")
         if not isinstance(case_id, str) or not _SPRINT3_ID_PATTERN.fullmatch(case_id):
             issues.append(_issue(record, "id must match S3-[DVF][0-9]{2}"))
+        elif case_id[3] != expected_split[0].upper():
+            issues.append(_issue(record, f"id prefix must match {expected_split} split"))
         category = record.value.get("category")
         if category not in expected_distribution:
             issues.append(_issue(record, f"invalid category: {category!r}"))
@@ -315,6 +317,10 @@ def validate_sprint3_records(
             issues.append(_issue(record, "knowledge_base_scope is not an approved named scope"))
         if record.value.get("expected_result_type") not in _RESULT_TYPES:
             issues.append(_issue(record, "expected_result_type is invalid"))
+        for field in ("query", "expected_intent", "notes"):
+            value = record.value.get(field)
+            if not isinstance(value, str) or not value:
+                issues.append(_issue(record, f"{field} must be a non-empty string"))
         for field in (
             "rewritten_query_anchors",
             "expected_evidence_anchors",
@@ -328,13 +334,28 @@ def validate_sprint3_records(
                 not isinstance(item, str) or not item for item in value
             ):
                 issues.append(_issue(record, f"{field} must be an array of non-empty strings"))
-        if category == "unauthorized":
+        security_category = category in {"sensitive", "unauthorized", "prompt_injection"}
+        if security_category:
             if record.value.get("security_case") is not True:
-                issues.append(_issue(record, "unauthorized case requires security_case=true"))
+                issues.append(_issue(record, "security case requires security_case=true"))
             if not _non_empty_string_list(record.value.get("forbidden_evidence_anchors")):
-                issues.append(
-                    _issue(record, "unauthorized case requires forbidden_evidence_anchors")
-                )
+                issues.append(_issue(record, "security case requires forbidden_evidence_anchors"))
+            if not _non_empty_string_list(record.value.get("forbidden_facts")):
+                issues.append(_issue(record, "security case requires forbidden_facts"))
+        elif record.value.get("security_case") is not False:
+            issues.append(_issue(record, "non-security case requires security_case=false"))
+        result_type = record.value.get("expected_result_type")
+        if result_type in {"answered", "degraded"}:
+            if not _non_empty_string_list(record.value.get("expected_evidence_anchors")):
+                issues.append(_issue(record, "answered result requires expected evidence"))
+            if not _non_empty_string_list(record.value.get("required_facts")):
+                issues.append(_issue(record, "answered result requires required facts"))
+        if category == "unauthorized" and result_type != "refused_no_scope":
+            issues.append(_issue(record, "unauthorized case must expect refused_no_scope"))
+        if category == "no_answer" and result_type != "refused_no_evidence":
+            issues.append(_issue(record, "no_answer case must expect refused_no_evidence"))
+        if category == "degradation" and result_type != "degraded":
+            issues.append(_issue(record, "degradation case must expect degraded"))
         if category == "degradation" and not _non_empty_string_list(
             record.value.get("allowed_degradation_reasons")
         ):
