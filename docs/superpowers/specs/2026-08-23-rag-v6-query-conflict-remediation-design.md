@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-23
 
-**Status:** Approved in chat; awaiting written-spec review
+**Status:** Approved on 2026-08-23
 
 **Branch:** `codex/evaluation-ci-gates`
 
