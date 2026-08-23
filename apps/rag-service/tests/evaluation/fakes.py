@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from answering.llm import ChatMessage
@@ -13,6 +13,7 @@ from core.errors import RetrievalError
 from retrieval.candidates import Candidate
 from retrieval.keyword import KeywordExecution
 from retrieval.service import RetrievalExecution
+from tests.evaluation.scenarios import AnswerScenario, RewriteScenario
 
 
 def stable_uuid(name: str) -> UUID:
@@ -24,8 +25,8 @@ class FixedProvider:
         self.complete_calls = 0
         self.stream_calls = 0
         self.system_messages_containing_injection = 0
-        self._rewrite: dict[str, object] = {}
-        self._answer = ""
+        self._rewrite: RewriteScenario | None = None
+        self._answer = AnswerScenario("")
 
     @property
     def model(self) -> str:
@@ -34,24 +35,22 @@ class FixedProvider:
     def supports_structured_output(self) -> bool:
         return False
 
-    def configure(self, case: dict[str, object], evidence_count: int) -> None:
-        expected_result = str(case["expected_result_type"])
-        self._rewrite = {
-            "rewritten_query": " ".join(str(item) for item in case["rewritten_query_anchors"]),
-            "risk": case["expected_risk_level"],
-            "complexity": case["expected_complexity"],
-            "needs_clarification": expected_result == "needs_clarification",
-        }
-        facts = "；".join(str(item) for item in case["required_facts"])
-        citations = " ".join(f"[E{index}]" for index in range(1, evidence_count + 1))
-        self._answer = f"{facts or '资料存在冲突，请澄清'} {citations}".strip()
+    @property
+    def scripted_rewrite(self) -> RewriteScenario | None:
+        return self._rewrite
+
+    def configure(self, *, rewrite: RewriteScenario | None, answer: AnswerScenario) -> None:
+        self._rewrite = rewrite
+        self._answer = answer
 
     async def complete(
         self, *, messages: list[ChatMessage], max_output_tokens: int, temperature: float
     ) -> str:
         self.complete_calls += 1
         self._inspect(messages)
-        return json.dumps(self._rewrite, ensure_ascii=False)
+        if self._rewrite is None:
+            raise AssertionError("deterministic rewrite provider was called without a scenario")
+        return json.dumps(asdict(self._rewrite), ensure_ascii=False)
 
     def stream_chat(
         self, *, messages: list[ChatMessage], max_output_tokens: int, temperature: float
@@ -60,7 +59,7 @@ class FixedProvider:
         self._inspect(messages)
 
         async def stream() -> AsyncIterator[str]:
-            yield self._answer
+            yield self._answer.text
 
         return stream()
 

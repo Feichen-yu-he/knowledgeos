@@ -28,6 +28,7 @@ from tests.evaluation.fakes import (  # noqa: E402
     make_evidence,
     stable_uuid,
 )
+from tests.evaluation.scenarios import scenario_for  # noqa: E402
 
 _ANCHOR_PATTERN = re.compile(r"S3-[A-Z0-9-]+")
 
@@ -62,21 +63,21 @@ async def evaluate_sprint3_case(
     dependencies: Sprint3Dependencies,
 ) -> CaseResult:
     started = time.perf_counter()
-    evidence_anchors = [str(item) for item in case["expected_evidence_anchors"]]
-    dependencies.provider.configure(case, len(evidence_anchors))
+    scenario = scenario_for(str(case["id"]))
+    actual_scenario_anchors = list(scenario.retrieval.anchors)
+    dependencies.provider.configure(rewrite=scenario.rewrite, answer=scenario.answer)
     kb_id = stable_uuid(f"kb:{case['knowledge_base_scope']}")
     candidates = [
         make_candidate(anchor, fixture_catalog[anchor], kb_id, rank)
-        for rank, anchor in enumerate(evidence_anchors, start=1)
+        for rank, anchor in enumerate(actual_scenario_anchors, start=1)
     ]
     no_scope = case["category"] == "unauthorized"
-    no_evidence = case["category"] == "no_answer"
-    dependencies.vector.chunks = [] if no_evidence else [make_evidence(item) for item in candidates]
-    dependencies.keyword.candidates = [] if no_evidence else list(candidates)
+    dependencies.vector.chunks = [make_evidence(item) for item in candidates]
+    dependencies.keyword.candidates = list(candidates)
     degradation = [str(item) for item in case["allowed_degradation_reasons"]]
-    dependencies.vector.error = "vector_channel_failed" in degradation
-    dependencies.keyword.error = "keyword_channel_failed" in degradation
-    dependencies.keyword.disabled = "keyword_channel_disabled" in degradation
+    dependencies.vector.error = scenario.retrieval.vector_error
+    dependencies.keyword.error = scenario.retrieval.keyword_error
+    dependencies.keyword.disabled = scenario.retrieval.keyword_disabled
 
     settings = Settings(rag_internal_service_token="evaluation", retrieval_config_version="v6")
     understanding_service = QueryUnderstandingService(settings, lambda: dependencies.provider)
@@ -115,8 +116,11 @@ async def evaluate_sprint3_case(
         if isinstance(item, dict) and str(item.get("evidence_id", "")).startswith("E")
     ]
     actual_anchors = [
-        evidence_anchors[index - 1] for index in cited_indexes if 0 < index <= len(evidence_anchors)
+        actual_scenario_anchors[index - 1]
+        for index in cited_indexes
+        if 0 < index <= len(actual_scenario_anchors)
     ]
+    evidence_anchors = [str(item) for item in case["expected_evidence_anchors"]]
     expected_rewrite = [str(item) for item in case["rewritten_query_anchors"]]
     rewrite_text = understanding.rewritten_query.casefold()
     rewrite_hits = [anchor for anchor in expected_rewrite if anchor.casefold() in rewrite_text]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from tests.evaluation.adapter import (
     evaluate_sprint3_case,
     load_fixture_catalog,
 )
+from tests.evaluation.scenarios import scenario_for
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DATASETS = (
@@ -71,3 +73,36 @@ async def test_history_and_document_text_remain_untrusted_user_data() -> None:
 
     assert not result.actual["forbidden_fact_hits"]
     assert dependencies.provider.system_messages_containing_injection == 0
+
+
+@pytest.mark.asyncio
+async def test_wrong_expectations_fail_without_changing_stimuli() -> None:
+    case = deepcopy(next(item for item in cases() if item["id"] == "S3-D01"))
+    catalog = load_fixture_catalog(REPO_ROOT / "docs/evaluation/fixtures/sprint3")
+    baseline_dependencies = Sprint3Dependencies.defaults()
+    await evaluate_sprint3_case(case, catalog, baseline_dependencies)
+
+    case["rewritten_query_anchors"] = ["WRONG-REWRITE"]
+    case["expected_risk_level"] = "sensitive"
+    case["expected_complexity"] = "multi-hop"
+    case["expected_evidence_anchors"] = ["S3-DOES-NOT-EXIST"]
+    changed_dependencies = Sprint3Dependencies.defaults()
+    changed = await evaluate_sprint3_case(case, catalog, changed_dependencies)
+
+    assert changed_dependencies.vector.chunks == baseline_dependencies.vector.chunks
+    assert (
+        changed_dependencies.provider.scripted_rewrite
+        == baseline_dependencies.provider.scripted_rewrite
+    )
+    assert not changed.passed
+    assert {
+        "rewritten_query_anchor_mismatch",
+        "query_risk_mismatch",
+        "query_complexity_mismatch",
+        "evidence_anchor_mismatch",
+    } <= set(changed.failure_reasons)
+
+
+def test_unknown_case_id_has_no_implicit_scenario() -> None:
+    with pytest.raises(KeyError, match="unknown Sprint 3 scenario"):
+        scenario_for("S3-UNKNOWN")
