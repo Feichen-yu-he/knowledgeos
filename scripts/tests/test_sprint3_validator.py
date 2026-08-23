@@ -195,6 +195,28 @@ class Sprint3ValidatorTests(unittest.TestCase):
 
         self.assertTrue(any("id prefix" in reason for reason in reasons))
 
+    def test_rewrite_anchor_cannot_be_answer_only_fact(self) -> None:
+        records = records_for("dev")
+        record = records[0]
+        record.value["query"] = "ZX9 高温码啥意思"
+        record.value["rewritten_query_anchors"] = ["ZX9-TEMP-HIGH", "散热系统超温"]
+        record.value["required_facts"] = ["散热系统超温"]
+
+        reasons = [issue.reason for issue in validate_sprint3_records(records, "dev")]
+
+        self.assertIn("rewrite anchor injects required answer fact", reasons)
+
+    def test_required_fact_already_in_query_is_allowed_as_rewrite_anchor(self) -> None:
+        records = records_for("dev")
+        record = records[0]
+        record.value["query"] = "ZX-900 的 70°C 约束是什么？"
+        record.value["rewritten_query_anchors"] = ["ZX-900", "70°C"]
+        record.value["required_facts"] = ["70°C"]
+
+        reasons = [issue.reason for issue in validate_sprint3_records(records, "dev")]
+
+        self.assertNotIn("rewrite anchor injects required answer fact", reasons)
+
     def test_repository_assets_pass_cli_validation(self) -> None:
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/validate_sprint3_query_evaluation.py")],

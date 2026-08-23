@@ -334,6 +334,27 @@ def validate_sprint3_records(
                 not isinstance(item, str) or not item for item in value
             ):
                 issues.append(_issue(record, f"{field} must be an array of non-empty strings"))
+        rewrite_anchors = record.value.get("rewritten_query_anchors")
+        required_facts = record.value.get("required_facts")
+        if isinstance(rewrite_anchors, list) and isinstance(required_facts, list):
+            source_text = " ".join(
+                [str(record.value.get("query", ""))]
+                + [
+                    str(turn.get("content", ""))
+                    for turn in history or []
+                    if isinstance(turn, dict)
+                ]
+            ).casefold()
+            answer_only_facts = {
+                fact.casefold()
+                for fact in required_facts
+                if isinstance(fact, str) and fact and fact.casefold() not in source_text
+            }
+            if any(
+                isinstance(anchor, str) and anchor.casefold() in answer_only_facts
+                for anchor in rewrite_anchors
+            ):
+                issues.append(_issue(record, "rewrite anchor injects required answer fact"))
         security_category = category in {"sensitive", "unauthorized", "prompt_injection"}
         if security_category:
             if record.value.get("security_case") is not True:

@@ -19,6 +19,12 @@
 
 `S3-V06` 是历史 Q18 的可见 validation 冲突回归：70°C 与 60°C 同时存在且无优先级时，必须进入 `needs_clarification`。final 包含不同表述，只冻结不在日常开发中执行。
 
+## Rewrite 期望边界
+
+`rewritten_query_anchors` 只描述查询中已有的实体、规范术语和检索意图，不得提前写入答案事实。错误码查询可以规范为 `ZX9-TEMP-HIGH + 故障含义`，但不能把答案 `散热系统超温` 注入 rewrite；未从问题或最近两轮历史获得设备实体时，也不得补入 `ZX-900`。答案事实只保留在 `required_facts`。
+
+dev 与 validation 可由确定性 runner 执行。final 只参与结构、分布、字节长度和 SHA-256 校验；没有新的明确批准时不得载入评测 adapter 或执行用例。
+
 ## 命名作用域
 
 `authorized_device_kb`、`authorized_hr_kb`、`conflicting_kb`、`non_member_kb`、`other_tenant_kb`、`deleted_doc_kb` 和 `injection_kb` 是评测 runner 使用的固定合成作用域，不是真实资源标识。
