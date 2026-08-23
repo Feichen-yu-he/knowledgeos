@@ -1,7 +1,7 @@
 {
   "manifest_version": "1",
-  "frozen_at": "2026-08-22T16:20:00Z",
-  "frozen_commit": "70f532e7b0fe993355ae7675d0c1ee8f1ab3678e",
+  "frozen_at": "2026-08-23T03:12:50Z",
+  "frozen_commit": "7e8e23521c1ddf0273e3e543adef4aa394fd4608",
   "datasets": [
     {
       "sprint": 2,
@@ -251,8 +251,8 @@
       "version": "v1",
       "split": "dev",
       "path": "docs/evaluation/sprint3-query-dev-v1.jsonl",
-      "bytes": 15853,
-      "sha256": "169deb40df48e0aa7c5fc76e052e7e8de3a0aa71fe63ecb188522edc04fdd0d8",
+      "bytes": 15838,
+      "sha256": "0c546b2f088a015e7cc222cecce8f895b5baf90ad861899a558d581ef83ecc5b",
       "status": "frozen",
       "kind": "dataset"
     },
@@ -262,8 +262,8 @@
       "version": "v1",
       "split": "final",
       "path": "docs/evaluation/sprint3-query-final-v1.jsonl",
-      "bytes": 8162,
-      "sha256": "fb2d2e168d89161b7b70cb53786278b374675e5241e9b5544b3e4ba6ac7addbf",
+      "bytes": 8144,
+      "sha256": "ddb935595ea46d484c5868772196384d138ef16c7509a1024f2ed3c0f15045fe",
       "status": "frozen",
       "kind": "dataset"
     },
@@ -273,8 +273,8 @@
       "version": "v1",
       "split": "validation",
       "path": "docs/evaluation/sprint3-query-validation-v1.jsonl",
-      "bytes": 8102,
-      "sha256": "25460133eabc83c4fe628f5820f376530334f4c4c88ec7d1931cf1792e5f4b2f",
+      "bytes": 8087,
+      "sha256": "78b1325a85d2775672447f5790d461b9a96f097eb0227aa8cd2b6641f3f94790",
       "status": "frozen",
       "kind": "dataset"
     }
