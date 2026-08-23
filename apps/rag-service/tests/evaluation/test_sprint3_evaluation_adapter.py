@@ -89,6 +89,8 @@ async def test_pre_generation_clarification_reports_selected_scenario_evidence()
         "S3-CONFLICT-A03",
     )
     assert result.citation_expected_count == 0
+    assert result.citation_returned_count == 0
+    assert result.citation_correct_count == 0
 
 
 @pytest.mark.asyncio

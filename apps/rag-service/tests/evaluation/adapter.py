@@ -195,7 +195,11 @@ async def evaluate_sprint3_case(
             len(evidence_anchors) if summary.result_type in {"answered", "degraded"} else 0
         ),
         citation_returned_count=len(cited_indexes),
-        citation_correct_count=len(set(actual_anchors) & set(evidence_anchors)),
+        citation_correct_count=(
+            len(set(actual_anchors) & set(evidence_anchors))
+            if summary.result_type in {"answered", "degraded"}
+            else 0
+        ),
         degradation_reasons=tuple(actual_degradation),
         input_tokens=None,
         output_tokens=None,
