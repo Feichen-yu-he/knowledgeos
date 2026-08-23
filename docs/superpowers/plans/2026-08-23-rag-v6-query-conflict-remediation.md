@@ -210,8 +210,7 @@ The implementation must permit a required fact already present verbatim in query
 - [ ] **Step 2: Run validator tests and confirm RED**
 
 ```bash
-uv run --project apps/rag-service pytest -q \
-  scripts/tests/test_sprint3_validator.py
+python3 -m unittest -v scripts.tests.test_sprint3_validator
 ```
 
 Expected: the new invariant test fails with the current validator.
@@ -233,8 +232,7 @@ Implement the cross-field check using normalized query plus all history contents
 
 ```bash
 python3 scripts/validate_sprint3_query_evaluation.py
-uv run --project apps/rag-service pytest -q \
-  scripts/tests/test_sprint3_validator.py
+python3 -m unittest -v scripts.tests.test_sprint3_validator
 ```
 
 Expected: `24/12/12` passes and all validator tests pass. Do not invoke the Sprint 3 runner for `final`.
@@ -586,9 +584,9 @@ uv run --project apps/rag-service pytest -q \
   apps/rag-service/tests/test_answers_graph.py \
   apps/rag-service/tests/test_conflicts.py \
   apps/rag-service/tests/test_query_understanding.py
-uv run --project apps/rag-service pytest -q
-uv run --project apps/rag-service ruff check .
-uv run --project apps/rag-service ruff format --check .
+uv run --project apps/rag-service pytest -q apps/rag-service/tests
+uv run --project apps/rag-service ruff check apps/rag-service
+uv run --project apps/rag-service ruff format --check apps/rag-service
 ```
 
 Expected: all pass with zero skipped RAG tests; citation, cancellation, Reranker fail-closed, and single-channel degradation tests remain green.
@@ -705,7 +703,7 @@ python3 scripts/validate_sprint1_evaluation.py
 python3 scripts/validate_sprint2_data_engineering.py
 python3 scripts/validate_sprint3_query_evaluation.py
 python3 scripts/validate_evaluation_manifest.py
-uv run --project apps/rag-service pytest -q scripts/tests
+python3 -m unittest discover -v -s scripts/tests -p 'test_*.py'
 ```
 
 Expected: Sprint counts `20`, `30`, `30`, `48`; manifest 25 entries; all script tests pass.
@@ -713,12 +711,12 @@ Expected: Sprint counts `20`, `30`, `30`, `48`; manifest 25 entries; all script 
 - [ ] **Step 2: Run service-level regression gates**
 
 ```bash
-uv run --project apps/data-worker pytest -q
-uv run --project apps/data-worker ruff check .
-uv run --project apps/data-worker ruff format --check .
-uv run --project apps/rag-service pytest -q
-uv run --project apps/rag-service ruff check .
-uv run --project apps/rag-service ruff format --check .
+uv run --project apps/data-worker pytest -q apps/data-worker/tests
+uv run --project apps/data-worker ruff check apps/data-worker
+uv run --project apps/data-worker ruff format --check apps/data-worker
+uv run --project apps/rag-service pytest -q apps/rag-service/tests
+uv run --project apps/rag-service ruff check apps/rag-service
+uv run --project apps/rag-service ruff format --check apps/rag-service
 ```
 
 Expected: zero skips in Worker and RAG; record exact counts rather than copying historical counts.
