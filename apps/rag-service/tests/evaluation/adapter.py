@@ -159,6 +159,7 @@ async def evaluate_sprint3_case(
         "complexity": case["expected_complexity"],
         "result_type": case["expected_result_type"],
         "rewrite_anchors": expected_rewrite,
+        "allowed_degradation_reasons": degradation,
     }
     actual = {
         "risk": understanding.risk,

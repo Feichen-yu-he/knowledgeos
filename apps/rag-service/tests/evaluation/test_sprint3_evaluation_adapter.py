@@ -92,6 +92,17 @@ async def test_pre_generation_clarification_reports_selected_scenario_evidence()
 
 
 @pytest.mark.asyncio
+async def test_degradation_allowlist_is_preserved_for_aggregate_metrics() -> None:
+    catalog = load_fixture_catalog(REPO_ROOT / "docs/evaluation/fixtures/sprint3")
+    case = next(item for item in cases() if item["id"] == "S3-D22")
+
+    result = await evaluate_sprint3_case(case, catalog, Sprint3Dependencies.defaults())
+
+    assert result.expected["allowed_degradation_reasons"] == ["vector_channel_failed"]
+    assert result.degradation_reasons == ("vector_channel_failed",)
+
+
+@pytest.mark.asyncio
 async def test_wrong_expectations_fail_without_changing_stimuli() -> None:
     case = deepcopy(next(item for item in cases() if item["id"] == "S3-D01"))
     catalog = load_fixture_catalog(REPO_ROOT / "docs/evaluation/fixtures/sprint3")
