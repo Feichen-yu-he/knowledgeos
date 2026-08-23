@@ -8,12 +8,13 @@ from dataclasses import dataclass
 from time import perf_counter
 from uuid import UUID
 
-from answering.graph import AnswersState, EventEmitter, build_answers_graph
+from answering.graph import AnswersState, ConflictDetector, EventEmitter, build_answers_graph
 from answering.llm import ChatProvider, build_chat_provider
 from api.schemas import AnswersStreamRequest, HistoryMessage
 from clients.postgres_keyword import KeywordDatabaseClient
 from core.config import Settings
 from core.errors import RetrievalError
+from retrieval.conflicts import detect_evidence_conflicts
 from retrieval.context import ContextBuilder, Evidence
 from retrieval.enrichment import ChunkEnrichmentService
 from retrieval.keyword import KeywordRetrievalService
@@ -57,6 +58,7 @@ class AnswersService:
         keyword_db_client: KeywordDatabaseClient | None = None,
         enrichment: ChunkEnrichmentService | None = None,
         query_understanding: QueryUnderstandingService | None = None,
+        conflict_detector: ConflictDetector = detect_evidence_conflicts,
     ) -> None:
         self.settings = settings
         self.reranker = reranker
@@ -75,6 +77,7 @@ class AnswersService:
             enrichment=enrichment or ChunkEnrichmentService(settings, db_client=keyword_db_client),
             query_understanding=query_understanding
             or QueryUnderstandingService(settings, self._get_provider),
+            conflict_detector=conflict_detector,
         )
 
     def _get_provider(self) -> ChatProvider:

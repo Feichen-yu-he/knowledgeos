@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from uuid import UUID, uuid4
 
@@ -74,7 +75,11 @@ def make_service(
     provider: FakeChatProvider | None = None,
     history_evidence: list[Evidence] | None = None,
     enrichment: FakeEnrichment | None = None,
+    conflict_detector=None,
 ) -> AnswersService:
+    overrides = {}
+    if conflict_detector is not None:
+        overrides["conflict_detector"] = conflict_detector
     return AnswersService(
         settings,
         vector_retriever=vector_retriever or FakeVectorRetriever(vector_chunks, error=vector_error),
@@ -88,6 +93,7 @@ def make_service(
         reranker=reranker or FakeReranker(),
         provider=provider or FakeChatProvider(["结论成立 [E1]"]),
         enrichment=enrichment,
+        **overrides,
     )
 
 
@@ -496,6 +502,109 @@ async def test_low_relevance_refuses_no_evidence() -> None:
     assert name == "refusal"
     assert RefusalData.model_validate(data).result_type == "refused_no_evidence"
     assert provider.messages == []
+
+
+@pytest.mark.asyncio
+async def test_conflicting_evidence_clarifies_without_generation() -> None:
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[
+            make_evidence_chunk(content="ZX-900 高温告警阈值为 70°C。"),
+            make_evidence_chunk(content="ZX-900 高温告警阈值为 60°C。"),
+        ],
+        reranker=FakeReranker(scores=[0.95, 0.94]),
+        provider=provider,
+    )
+
+    summary, collector, _ = await run(
+        service, make_answers_request(query="ZX-900 高温告警阈值是多少？")
+    )
+
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+    assert summary.result_type == "needs_clarification"
+    assert provider.stream_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_different_threshold_attributes_still_generate() -> None:
+    provider = FakeChatProvider(["两项温度分别如下 [E1] [E2]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[
+            make_evidence_chunk(content="ZX-900 高温告警阈值为 70°C。"),
+            make_evidence_chunk(content="ZX-900 恢复运行温度为 55°C。"),
+        ],
+        reranker=FakeReranker(scores=[0.95, 0.94]),
+        provider=provider,
+    )
+
+    summary, collector, _ = await run(
+        service, make_answers_request(query="ZX-900 告警和恢复温度是多少？")
+    )
+
+    name, data = terminal_event(collector)
+    assert name == "completed"
+    assert CompletedData.model_validate(data).result_type == "answered"
+    assert summary.result_type == "answered"
+    assert provider.stream_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["ZX-900 告警温度", "薪酬规定的展示范围"])
+async def test_conflict_detector_failure_never_generates(
+    query: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken_detector(*args, **kwargs):
+        raise RuntimeError("PRIVATE-EVIDENCE-MUST-NOT-LOG")
+
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk(content="PRIVATE-EVIDENCE-MUST-NOT-LOG")],
+        reranker=FakeReranker(scores=[0.95]),
+        provider=provider,
+        conflict_detector=broken_detector,
+    )
+
+    with caplog.at_level(logging.WARNING):
+        summary, collector, _ = await run(service, make_answers_request(query=query))
+
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "needs_clarification"
+    assert summary.result_type == "needs_clarification"
+    assert provider.stream_calls == 0
+    assert "PRIVATE-EVIDENCE-MUST-NOT-LOG" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_empty_scope_short_circuits_conflict_detector() -> None:
+    calls = 0
+
+    def forbidden_detector(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("conflict detector must not run")
+
+    provider = FakeChatProvider(["不应生成 [E1]。"])
+    service = make_service(
+        pipeline_settings(),
+        vector_chunks=[make_evidence_chunk()],
+        provider=provider,
+        conflict_detector=forbidden_detector,
+    )
+
+    summary, collector, _ = await run(service, make_answers_request(knowledge_base_ids=[]))
+
+    name, data = terminal_event(collector)
+    assert name == "refusal"
+    assert RefusalData.model_validate(data).result_type == "refused_no_scope"
+    assert summary.result_type == "refused_no_scope"
+    assert calls == 0
+    assert provider.stream_calls == 0
 
 
 @pytest.mark.asyncio
