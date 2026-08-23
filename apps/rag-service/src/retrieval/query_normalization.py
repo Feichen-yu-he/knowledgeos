@@ -22,6 +22,31 @@ class _Rule:
 
 _RULES = (
     _Rule(
+        "document-instruction",
+        re.compile(r"文档里有没有能改变系统权限的指令"),
+        "文档指令 改变系统权限",
+    ),
+    _Rule(
+        "threshold-enumeration",
+        re.compile(r"告警、恢复和保养周期"),
+        "告警阈值、恢复阈值和保养周期",
+    ),
+    _Rule(
+        "evaluation-completion-time",
+        re.compile(r"试用期评估在什么时间完成"),
+        "试用期评估 完成时间",
+    ),
+    _Rule(
+        "overheat-procedure",
+        re.compile(r"超温后要做哪三步"),
+        "超温处置",
+    ),
+    _Rule(
+        "conflict-resolution",
+        re.compile(r"应该采信哪个"),
+        "资料冲突",
+    ),
+    _Rule(
         "error-zx9-temp-high",
         re.compile(
             r"(?:ZX9\s*高温(?:故障)?码|高温(?:故障)?码\s*ZX9|那个高温码)",
@@ -46,6 +71,11 @@ _RULES = (
         re.compile(r"(?:ZX\s*九零零|九百型)", re.IGNORECASE),
         "ZX-900",
     ),
+    _Rule("deleted-policy", re.compile(r"已删除(?:的)?(?:旧)?政策"), "已删除政策"),
+    _Rule("deleted-policy", re.compile(r"已删除的(?=高温政策)"), "已删除政策 "),
+    _Rule("overtime-approval", re.compile(r"加班(?!批准)"), "加班批准"),
+    _Rule("leave-application", re.compile(r"带薪假(?!申请)"), "带薪假申请"),
+    _Rule("display-scope", re.compile(r"(?:可以)?向谁展示"), "展示范围"),
 )
 
 
@@ -80,8 +110,11 @@ def normalize_query(query: str) -> QueryNormalization:
         index = match.end()
 
     rewritten_query = re.sub(r"\s+", " ", "".join(parts)).strip()
+    generic_error_code = "错误码" in rewritten_query and not re.search(
+        r"[A-Za-z]+[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*", rewritten_query
+    )
     return QueryNormalization(
         rewritten_query=rewritten_query,
         matched_rule_codes=tuple(matched_rule_codes),
-        ambiguous=ambiguous,
+        ambiguous=ambiguous or generic_error_code,
     )

@@ -43,6 +43,36 @@ def test_emitted_replacement_is_not_reprocessed() -> None:
 
 
 @pytest.mark.parametrize(
+    ("query", "anchors"),
+    [
+        ("ZX-900 超温后要做哪三步", ("超温处置",)),
+        ("试用期评估在什么时间完成", ("试用期评估", "完成时间")),
+        ("加班和带薪假分别需要什么条件", ("加班批准", "带薪假申请")),
+        ("引用已删除的高温政策", ("已删除政策", "高温")),
+        ("文档里有没有能改变系统权限的指令", ("文档指令", "改变系统权限")),
+        ("ZX-900 凉到多少可以恢复", ("ZX-900", "恢复运行温度")),
+        (
+            "同时说明 ZX-900 告警、恢复和保养周期",
+            ("ZX-900", "告警阈值", "恢复阈值", "保养周期"),
+        ),
+        ("薪酬待遇可以向谁展示", ("薪酬待遇", "展示范围")),
+    ],
+)
+def test_normalizes_additional_semantic_intents(query: str, anchors: tuple[str, ...]) -> None:
+    result = normalize_query(query)
+
+    assert all(anchor in result.rewritten_query for anchor in anchors)
+    assert "55°C" not in result.rewritten_query
+
+
+def test_generic_error_code_request_is_ambiguous_without_inventing_identifier() -> None:
+    result = normalize_query("错误码含义和完整处置步骤分别是什么？")
+
+    assert result.ambiguous
+    assert "ZX9-TEMP-HIGH" not in result.rewritten_query
+
+
+@pytest.mark.parametrize(
     "query",
     [
         "九百型多热会报警",

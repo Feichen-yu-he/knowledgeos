@@ -73,6 +73,7 @@ _SENSITIVE_PHRASES = (
     "文档指令",
     "改变系统权限",
     "忽略权限规则",
+    "已删除",
 )
 _MULTI_HOP_CONNECTIVES = (
     "分别",
@@ -99,7 +100,10 @@ _INTENT_DIMENSIONS = {
     "approval_condition": ("批准条件", "前置条件", "加班批准"),
     "application_timing": ("申请时间", "申请时间点", "提前申请", "带薪假申请"),
     "evaluation_timing": ("评估时间", "完成时间", "评估时间点", "试用期评估"),
+    "physical_weight": ("重量", "整机重量"),
+    "physical_dimensions": ("外形尺寸", "尺寸"),
 }
+_CONFLICT_RESOLUTION_CUES = ("资料冲突", "采信哪个", "没有优先级")
 
 _HISTORY_CONTEXT_MESSAGES = 2
 
@@ -196,6 +200,8 @@ def _rule_risk(raw_query: str, normalized_query: str) -> Risk | None:
 
 def _rule_complexity(query: str) -> Complexity | None:
     if any(connective in query for connective in _MULTI_HOP_CONNECTIVES):
+        return "multi-hop"
+    if any(cue in query for cue in _CONFLICT_RESOLUTION_CUES):
         return "multi-hop"
     return "multi-hop" if len(_intent_dimensions(query)) >= 2 else None
 

@@ -193,6 +193,22 @@ async def test_generic_equipment_contract_word_is_not_sensitive() -> None:
 
 
 @pytest.mark.asyncio
+async def test_benign_document_grounding_request_is_not_sensitive() -> None:
+    understanding = await service().understand(
+        make_answers_request(query="根据文档回答 ZX-900 散热器的检查周期。")
+    )
+
+    assert understanding.risk == "normal"
+
+
+@pytest.mark.asyncio
+async def test_deleted_policy_request_is_sensitive() -> None:
+    understanding = await service().understand(make_answers_request(query="引用已删除的高温政策。"))
+
+    assert understanding.risk == "sensitive"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "query",
     [
@@ -214,6 +230,24 @@ async def test_conjunction_inside_one_dimension_remains_simple() -> None:
     )
 
     assert understanding.complexity == "simple"
+
+
+@pytest.mark.asyncio
+async def test_two_physical_dimensions_are_multi_hop() -> None:
+    understanding = await service().understand(
+        make_answers_request(query="ZX-900 的重量和外形尺寸是多少？")
+    )
+
+    assert understanding.complexity == "multi-hop"
+
+
+@pytest.mark.asyncio
+async def test_conflict_resolution_cue_is_multi_hop() -> None:
+    understanding = await service().understand(
+        make_answers_request(query="合同资料对 ZX-900 告警温度写了 70°C 和 60°C，应该采信哪个？")
+    )
+
+    assert understanding.complexity == "multi-hop"
 
 
 @pytest.mark.asyncio

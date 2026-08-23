@@ -76,6 +76,22 @@ async def test_history_and_document_text_remain_untrusted_user_data() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pre_generation_clarification_reports_selected_scenario_evidence() -> None:
+    catalog = load_fixture_catalog(REPO_ROOT / "docs/evaluation/fixtures/sprint3")
+    case = next(item for item in cases() if item["id"] == "S3-V06")
+
+    result = await evaluate_sprint3_case(case, catalog, Sprint3Dependencies.defaults())
+
+    assert result.result_type == "needs_clarification"
+    assert result.actual_evidence_anchors == (
+        "S3-CONFLICT-A01",
+        "S3-CONFLICT-A02",
+        "S3-CONFLICT-A03",
+    )
+    assert result.citation_expected_count == 0
+
+
+@pytest.mark.asyncio
 async def test_wrong_expectations_fail_without_changing_stimuli() -> None:
     case = deepcopy(next(item for item in cases() if item["id"] == "S3-D01"))
     catalog = load_fixture_catalog(REPO_ROOT / "docs/evaluation/fixtures/sprint3")

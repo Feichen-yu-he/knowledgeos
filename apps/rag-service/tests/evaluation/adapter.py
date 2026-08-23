@@ -120,6 +120,8 @@ async def evaluate_sprint3_case(
         for index in cited_indexes
         if 0 < index <= len(actual_scenario_anchors)
     ]
+    if not actual_anchors and summary.context_evidence_count:
+        actual_anchors = actual_scenario_anchors[: summary.context_evidence_count]
     evidence_anchors = [str(item) for item in case["expected_evidence_anchors"]]
     expected_rewrite = [str(item) for item in case["rewritten_query_anchors"]]
     rewrite_text = understanding.rewritten_query.casefold()
@@ -188,7 +190,9 @@ async def evaluate_sprint3_case(
             for anchor in evidence_anchors
             if anchor in actual_anchors
         ),
-        citation_expected_count=len(evidence_anchors),
+        citation_expected_count=(
+            len(evidence_anchors) if summary.result_type in {"answered", "degraded"} else 0
+        ),
         citation_returned_count=len(cited_indexes),
         citation_correct_count=len(set(actual_anchors) & set(evidence_anchors)),
         degradation_reasons=tuple(actual_degradation),

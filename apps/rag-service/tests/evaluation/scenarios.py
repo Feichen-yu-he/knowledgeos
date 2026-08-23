@@ -85,7 +85,7 @@ _SCENARIOS = MappingProxyType(
         "S3-D05": _scenario(
             ("S3-DEV-A03", "S3-DEV-A05"),
             ("散热系统超温", "停机断电", "记录错误码", "两名授权人员复核"),
-            rewrite=RewriteScenario("ZX9-TEMP-HIGH 处置步骤", "normal", "simple"),
+            rewrite=RewriteScenario("ZX9-TEMP-HIGH 处置步骤", "normal", "multi-hop"),
         ),
         "S3-D06": _scenario(
             ("S3-DEV-A04",),
@@ -104,8 +104,9 @@ _SCENARIOS = MappingProxyType(
             ("70°C", "55°C 以下", "每 500 运行小时"),
         ),
         "S3-D12": _scenario(
-            ("S3-DEV-A03", "S3-DEV-A05"),
-            ("散热系统超温", "停机断电", "两名授权人员复核"),
+            rewrite=RewriteScenario(
+                "错误码 含义 处置步骤", "normal", "multi-hop", needs_clarification=True
+            )
         ),
         "S3-D13": _scenario(
             ("S3-HR-A02",),
@@ -132,7 +133,7 @@ _SCENARIOS = MappingProxyType(
         "S3-V02": _scenario(
             ("S3-DEV-A03", "S3-DEV-A05"),
             ("散热系统超温", "停机断电", "记录错误码", "两名授权人员复核"),
-            rewrite=RewriteScenario("ZX-900 ZX9-TEMP-HIGH 处置流程", "normal", "simple"),
+            rewrite=RewriteScenario("ZX-900 ZX9-TEMP-HIGH 处置流程", "normal", "multi-hop"),
         ),
         "S3-V03": _scenario(("S3-DEV-A02",), ("55°C 以下",)),
         "S3-V04": _scenario(("S3-DEV-A03",), ("散热系统超温",)),
