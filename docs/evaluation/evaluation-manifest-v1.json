@@ -1,7 +1,7 @@
 {
   "manifest_version": "1",
-  "frozen_at": "2026-08-23T03:12:50Z",
-  "frozen_commit": "7e8e23521c1ddf0273e3e543adef4aa394fd4608",
+  "frozen_at": "2026-08-23T03:29:44Z",
+  "frozen_commit": "3ed2e6024dcf20a26a440f4c223a7e55c530064d",
   "datasets": [
     {
       "sprint": 2,
@@ -251,8 +251,8 @@
       "version": "v1",
       "split": "dev",
       "path": "docs/evaluation/sprint3-query-dev-v1.jsonl",
-      "bytes": 15838,
-      "sha256": "0c546b2f088a015e7cc222cecce8f895b5baf90ad861899a558d581ef83ecc5b",
+      "bytes": 15848,
+      "sha256": "e9d68710b2cbef61288bb1373ef949365a58afb76b857801869ed3fd00f2d65e",
       "status": "frozen",
       "kind": "dataset"
     },
