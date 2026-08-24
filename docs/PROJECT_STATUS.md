@@ -2,11 +2,11 @@
 document_role: project-status-ssot
 authority: integration-candidate
 project: KnowledgeOS
-as_of: "2026-08-24T10:55:00+08:00"
+as_of: "2026-08-24T11:05:00+08:00"
 authoritative_branch: main
 authoritative_commit: "3c51c2d1961cc2747bd2dcbadce4383e4380b96f"
 integration_candidate_branch: codex/final-enterprise-integration
-baseline_commit: "3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e"
+baseline_commit: "8614e9d07f19bfcdda02e9ce1b59fd6b26686211"
 owner: project-maintainer
 approver: project-maintainer
 highest_evidenced_environment: isolated-integration
@@ -23,7 +23,7 @@ next_review: "2026-08-31"
 当前文件位于 `codex/final-enterprise-integration`，因此 `authority=integration-candidate`。在该分支进入 `main` 并基于合并结果复验前：
 
 - `main@3c51c2d1961cc2747bd2dcbadce4383e4380b96f` 仍是权威代码基线；
-- `baseline_commit=3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` 只证明集成候选的分支状态；
+- `baseline_commit=8614e9d07f19bfcdda02e9ce1b59fd6b26686211` 只证明集成候选的分支状态；
 - 分支验证最高只能记为 `verified_branch`，不能写成 `verified_main`；
 - 本地或隔离容器运行不能外推为 staging 或 production 部署。
 
@@ -41,7 +41,7 @@ next_review: "2026-08-31"
 | 字段 | 当前事实 |
 | --- | --- |
 | 权威代码 | `main@3c51c2d1961cc2747bd2dcbadce4383e4380b96f`，与 `origin/main` 一致 |
-| 集成候选 | `codex/final-enterprise-integration@3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` |
+| 集成候选 | `codex/final-enterprise-integration@8614e9d07f19bfcdda02e9ce1b59fd6b26686211` |
 | 候选已整合 | 对象存储一致性；Sprint 0–3 manifest/冻结资产/确定性门禁；API 零 skip 门禁；RAG v6 Query 与冲突证据修复；状态 SSOT |
 | 候选验证 | API 真实集成 307 passed/0 skipped；Worker 235 passed；RAG 263 passed；Web 188 passed 且生产构建通过；Sprint 2/3 dev/validation 均为 `release` |
 | 最高证据环境 | `isolated-integration`；没有 staging 或 production 证据 |
@@ -53,8 +53,8 @@ next_review: "2026-08-31"
 | 环境/门禁 | 提交 | `code_state` | `verification_state` | 当前边界 |
 | --- | --- | --- | --- | --- |
 | local-dev Compose | artifact revision 未知 | `merged_to_main` 的旧基线代码可运行 | `unverified` | 容器健康不等于当前候选已部署 |
-| API 隔离集成 | `3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` | `implemented_unmerged` | `verified_branch` | PostgreSQL、Redis、MinIO、Qdrant 使用独立 tmpfs；307 passed、0 skipped；迁移到 `20260822_0012`；清理后无测试容器、网络或新卷 |
-| Sprint 0–3 资产与 manifest | `3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` | `implemented_unmerged` | `verified_branch` | 25 个 manifest 资产；Sprint 0 为 20 条，Sprint 1 为 30 条，Sprint 2 为 30 条，Sprint 3 为 48 条 |
+| API 隔离集成 | `8614e9d07f19bfcdda02e9ce1b59fd6b26686211` | `implemented_unmerged` | `verified_branch` | PostgreSQL、Redis、MinIO、Qdrant 使用独立 tmpfs；307 passed、0 skipped；迁移到 `20260822_0012`；清理后无测试容器、网络或新卷 |
+| Sprint 0–3 资产与 manifest | `8614e9d07f19bfcdda02e9ce1b59fd6b26686211` | `implemented_unmerged` | `verified_branch` | 25 个 manifest 资产；Sprint 0 为 20 条，Sprint 1 为 30 条，Sprint 2 为 30 条，Sprint 3 为 48 条 |
 | Sprint 2 确定性门禁 | 同上 | `implemented_unmerged` | `verified_branch` | dev 14/14、validation 8/8，均为 `release` |
 | Sprint 3 v6 确定性门禁 | 同上 | `implemented_unmerged` | `verified_branch` | dev 24/24、validation 12/12，安全通过 12/12，均为 `release`；final 未加载、未执行 |
 | GitHub Actions 配置 | 同上 | `implemented_unmerged` | `unverified` | workflow 已包含资产、确定性评测、四应用检查和 API 真实集成；尚无该候选的 CI run URL |
@@ -125,7 +125,7 @@ next_review: "2026-08-31"
 
 ## 9. 验证证据
 
-验证提交：`3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e`，日期：2026-08-24。
+验证提交：`8614e9d07f19bfcdda02e9ce1b59fd6b26686211`，日期：2026-08-24。
 
 | 验证 | 结果 |
 | --- | --- |
@@ -154,4 +154,4 @@ next_review: "2026-08-31"
 | 日期 | 基线 | 变更 |
 | --- | --- | --- |
 | 2026-08-22 | `3c51c2d1961cc2747bd2dcbadce4383e4380b96f` | 建立唯一状态与未完成清单，将历史 Sprint 文档降级为快照 |
-| 2026-08-24 | `3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` | 记录对象存储、评测/CI、RAG v6 修复和 SSOT 的最终集成候选及完整隔离验证；保留 main、生产与真实模型边界 |
+| 2026-08-24 | `8614e9d07f19bfcdda02e9ce1b59fd6b26686211` | 记录对象存储、评测/CI、RAG v6 修复和 SSOT 的最终集成候选及完整隔离验证；保留 main、生产与真实模型边界 |
