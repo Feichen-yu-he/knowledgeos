@@ -9,6 +9,7 @@ from modules.conversation.models import (
 )
 from modules.document.chunk_models import DocumentChunk
 from modules.document.models import Document
+from modules.document.object_write import DocumentObjectWriteIntent
 from modules.identity.models import Department, Role, User, UserRole
 from modules.ingestion.models import IngestionJob
 from modules.ingestion.outbox import IngestionJobOutbox
@@ -25,6 +26,7 @@ ALL_MODELS = (
     KnowledgeBaseMember,
     Document,
     DocumentChunk,
+    DocumentObjectWriteIntent,
     IngestionJob,
     IngestionJobOutbox,
     Conversation,

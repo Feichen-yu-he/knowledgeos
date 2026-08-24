@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -42,13 +43,28 @@ class LineageTestData:
     other_tenant_message_id: UUID
 
 
+class _FixtureTimeUnavailableSession:
+    async def __aenter__(self) -> _FixtureTimeUnavailableSession:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+    async def execute(self, statement: object) -> None:
+        raise OperationalError(
+            "SELECT 1",
+            {},
+            ConnectionError("PostgreSQL disappeared after the session probe"),
+        )
+
+
 @pytest_asyncio.fixture
-async def lineage_test_data(isolated_infrastructure: None) -> LineageTestData:
+async def lineage_test_data(isolated_database_url: str) -> LineageTestData:
     try:
         async with AsyncSessionLocal() as probe_session:
             await probe_session.execute(select(1))
-    except OperationalError as error:
-        pytest.skip(f"PostgreSQL integration database is unavailable: {error}")
+    except OperationalError:
+        pytest.fail("PostgreSQL is unavailable", pytrace=False)
 
     suffix = uuid4().hex
     tenant = Tenant(id=uuid4(), name="Lineage Tenant", slug=f"lineage-{suffix}")
@@ -238,6 +254,24 @@ async def lineage_test_data(isolated_infrastructure: None) -> LineageTestData:
                 await session.execute(delete(model))
             await session.commit()
         await dispose_engine()
+
+
+@pytest.mark.asyncio
+async def test_route_fixture_fails_if_postgresql_disappears_after_session_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "AsyncSessionLocal",
+        _FixtureTimeUnavailableSession,
+    )
+    fixture = lineage_test_data.__wrapped__("postgresql-already-probed")
+
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as raised:
+        await anext(fixture)
+
+    assert isinstance(raised.value, pytest.fail.Exception)
+    assert str(raised.value) == "PostgreSQL is unavailable"
 
 
 @pytest_asyncio.fixture

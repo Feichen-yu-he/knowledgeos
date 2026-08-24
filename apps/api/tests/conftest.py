@@ -2,6 +2,9 @@ import os
 from uuid import uuid4
 
 import pytest
+import sqlalchemy as sa
+from sqlalchemy.engine import make_url
+from sqlalchemy.pool import NullPool
 
 from core.config import Settings, get_settings
 
@@ -49,7 +52,8 @@ def _configure_isolated_test_environment() -> tuple[str, ...]:
     os.environ["APP_ENV"] = "test"
     os.environ["INGESTION_STREAM_NAME"] = TEST_INGESTION_STREAM_NAME
     if missing:
-        # Integration fixtures will skip rather than silently writing to development resources.
+        # Entirely unconfigured developer runs may skip; partially configured runs fail in the
+        # integration fixture rather than silently writing to development resources.
         os.environ["DATABASE_URL"] = "postgresql+asyncpg://invalid:invalid@127.0.0.1:1/test"
         os.environ["REDIS_URL"] = "redis://127.0.0.1:1/15"
         os.environ["OBJECT_STORAGE_BUCKET"] = f"knowledgeos-test-{TEST_RUN_ID}"
@@ -89,10 +93,38 @@ def isolated_infrastructure() -> None:
     """Require explicit, non-development backing resources for integration tests."""
     if MISSING_TEST_INFRASTRUCTURE:
         missing = ", ".join(MISSING_TEST_INFRASTRUCTURE)
-        pytest.skip(f"isolated test infrastructure is not configured: {missing}")
+        if len(MISSING_TEST_INFRASTRUCTURE) == len(TEST_INFRASTRUCTURE_ENVIRONMENT_VARIABLES):
+            pytest.skip(f"isolated test infrastructure is not configured: {missing}")
+        pytest.fail(f"isolated test infrastructure is incomplete: {missing}", pytrace=False)
     settings = get_settings()
     assert settings.ingestion_stream_name == TEST_INGESTION_STREAM_NAME
     assert settings.ingestion_stream_name != PRODUCTION_INGESTION_STREAM_NAME
+
+
+@pytest.fixture(scope="session")
+def isolated_database_url(isolated_infrastructure: None) -> str:
+    """Expose the isolated PostgreSQL URL only after a real connectivity probe passes."""
+    database_engine = sa.create_engine(
+        make_url(os.environ["TEST_DATABASE_URL"]).set(drivername="postgresql+psycopg"),
+        poolclass=NullPool,
+        connect_args={"connect_timeout": 2},
+    )
+    try:
+        with database_engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1")
+    except (sa.exc.SQLAlchemyError, ValueError):
+        pytest.fail("PostgreSQL is unavailable", pytrace=False)
+    finally:
+        database_engine.dispose()
+    return os.environ["TEST_DATABASE_URL"]
+
+
+@pytest.fixture(scope="session")
+def isolated_object_storage_settings(isolated_infrastructure: None) -> Settings:
+    """Expose MinIO settings whose bucket has passed the shared development-reuse guard."""
+    settings = get_settings()
+    assert settings.object_storage_bucket == os.environ["TEST_OBJECT_STORAGE_BUCKET"]
+    return settings
 
 
 @pytest.fixture(autouse=True)

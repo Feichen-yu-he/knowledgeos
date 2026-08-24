@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     ingestion_outbox_retry_base_seconds: float = Field(default=1, gt=0, le=300)
     ingestion_outbox_retry_max_seconds: float = Field(default=60, gt=0, le=3600)
     ingestion_outbox_republish_seconds: float = Field(default=60, ge=5, le=3600)
+    object_write_reconciler_poll_seconds: float = Field(default=2, gt=0, le=60)
+    object_write_reconciler_batch_size: int = Field(default=50, ge=1, le=500)
+    object_write_reconciler_lease_seconds: float = Field(default=30, gt=0, le=300)
+    object_write_reconciler_grace_seconds: float = Field(default=600, ge=60, le=86_400)
+    object_write_reconciler_retry_base_seconds: float = Field(default=5, gt=0, le=300)
+    object_write_reconciler_retry_max_seconds: float = Field(default=900, gt=0, le=86_400)
+    object_write_reconciler_max_failures: int = Field(default=20, ge=1, le=1000)
+    object_storage_operation_timeout_seconds: float = Field(default=10, gt=0, le=120)
+    object_write_reconciler_writeback_margin_seconds: float = Field(default=5, gt=0, le=60)
     rag_service_base_url: str = "http://localhost:8100"
     rag_internal_service_token: SecretStr | None = None
     rag_service_timeout_seconds: float = Field(default=30, gt=0, le=120)
@@ -88,6 +97,24 @@ class Settings(BaseSettings):
             )
         if self.ingestion_outbox_retry_base_seconds > self.ingestion_outbox_retry_max_seconds:
             raise ValueError("ingestion outbox retry base must not exceed retry max")
+        object_write_operation_budget = (
+            2 * self.object_storage_operation_timeout_seconds
+            + self.object_write_reconciler_writeback_margin_seconds
+        )
+        if self.object_write_reconciler_lease_seconds < object_write_operation_budget:
+            raise ValueError(
+                "object write reconciler lease must cover delete, readback, and the "
+                "writeback margin"
+            )
+        if self.object_write_reconciler_grace_seconds < object_write_operation_budget:
+            raise ValueError(
+                "object write reconciler grace must cover the maximum in-flight writer budget"
+            )
+        if (
+            self.object_write_reconciler_retry_base_seconds
+            > self.object_write_reconciler_retry_max_seconds
+        ):
+            raise ValueError("object write reconciler retry base must not exceed retry max")
         return self
 
 
