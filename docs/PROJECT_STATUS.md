@@ -1,159 +1,157 @@
 ---
 document_role: project-status-ssot
-authority: authoritative
+authority: integration-candidate
 project: KnowledgeOS
-as_of: "2026-08-22T21:38:04+08:00"
+as_of: "2026-08-24T10:55:00+08:00"
 authoritative_branch: main
-baseline_commit: "3c51c2d1961cc2747bd2dcbadce4383e4380b96f"
+authoritative_commit: "3c51c2d1961cc2747bd2dcbadce4383e4380b96f"
+integration_candidate_branch: codex/final-enterprise-integration
+baseline_commit: "3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e"
 owner: project-maintainer
 approver: project-maintainer
-highest_evidenced_environment: local-dev
+highest_evidenced_environment: isolated-integration
 production_evidence: absent
-next_review: "2026-08-29"
+next_review: "2026-08-31"
 ---
 
 # KnowledgeOS 当前状态与未完成清单（SSOT）
 
-## 1. 阅读与权威规则
+## 1. 权威规则
 
-本文是 KnowledgeOS **唯一权威当前状态与未完成清单**。只有本文可用于判断能力是否已进入 `main`、是否经过验证、在哪个环境运行，以及还有哪些工作未完成。
+本文是 KnowledgeOS 唯一滚动维护的当前状态与未完成清单。[项目上下文](<./KnowledgeOS 项目上下文文档.md>)只提供架构背景；[Sprint 1](<./协作状态.md>)、[Sprint 2](<./协作状态-Sprint2.md>)和 [Sprint 3](<./协作状态-Sprint3.md>)均为历史快照。
 
-[项目上下文](<./KnowledgeOS 项目上下文文档.md>)只提供架构背景；[Sprint 1](<./协作状态.md>)、[Sprint 2](<./协作状态-Sprint2.md>)和 [Sprint 3](<./协作状态-Sprint3.md>)协作状态均为历史快照。设计、计划、演示、评测记录和历史快照不能单独作为当前交付或部署证据。
+当前文件位于 `codex/final-enterprise-integration`，因此 `authority=integration-candidate`。在该分支进入 `main` 并基于合并结果复验前：
 
-本文件的事实截止于 `baseline_commit`。晚于该提交的分支工作必须列入“未合并交付”，不能计入 `main` 能力。
+- `main@3c51c2d1961cc2747bd2dcbadce4383e4380b96f` 仍是权威代码基线；
+- `baseline_commit=3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` 只证明集成候选的分支状态；
+- 分支验证最高只能记为 `verified_branch`，不能写成 `verified_main`；
+- 本地或隔离容器运行不能外推为 staging 或 production 部署。
 
 ## 2. 状态轴
 
-状态必须沿四条独立轴记录，禁止用单一“完成”同时表达设计、合并、验证和部署。
-
 | 状态轴 | 允许值 | 判定规则 |
 | --- | --- | --- |
-| `design_state` | `proposed` / `approved` / `superseded` | 仅表示方案状态，不证明代码存在 |
-| `code_state` | `planned` / `in_progress` / `implemented_unmerged` / `merged_to_main` | `merged_to_main` 必须有完整提交且为权威基线祖先 |
-| `verification_state` | `unverified` / `verified_branch` / `verified_main` | 必须记录验证提交、范围、命令或运行证据；分支验证不能替代主分支验证 |
-| `deployment_state` | `not_deployed` / `dev` / `staging` / `production` / `production_verified` | 必须绑定环境和部署提交；`production_verified` 还需生产冒烟或监控证据 |
+| `design_state` | `proposed` / `approved` / `superseded` | 只表示方案状态 |
+| `code_state` | `planned` / `in_progress` / `implemented_unmerged` / `merged_to_main` | `merged_to_main` 必须有提交为权威 `main` 祖先 |
+| `verification_state` | `unverified` / `verified_branch` / `verified_main` | 必须绑定提交、命令、范围和结果 |
+| `deployment_state` | `not_deployed` / `dev` / `staging` / `production` / `production_verified` | 必须绑定不可变 artifact 和环境证据 |
 
 ## 3. 当前快照
 
 | 字段 | 当前事实 |
 | --- | --- |
-| 权威分支 | `main` |
-| 权威基线 | `3c51c2d1961cc2747bd2dcbadce4383e4380b96f` |
-| 最高有证据环境 | `local-dev` |
+| 权威代码 | `main@3c51c2d1961cc2747bd2dcbadce4383e4380b96f`，与 `origin/main` 一致 |
+| 集成候选 | `codex/final-enterprise-integration@3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` |
+| 候选已整合 | 对象存储一致性；Sprint 0–3 manifest/冻结资产/确定性门禁；API 零 skip 门禁；RAG v6 Query 与冲突证据修复；状态 SSOT |
+| 候选验证 | API 真实集成 307 passed/0 skipped；Worker 235 passed；RAG 263 passed；Web 188 passed 且生产构建通过；Sprint 2/3 dev/validation 均为 `release` |
+| 最高证据环境 | `isolated-integration`；没有 staging 或 production 证据 |
+| 本地运行 | 开发 Compose 服务可运行，但镜像仍是 `:local`，没有不可变 revision 可归因 |
 | 生产部署 | `deployment_state=not_deployed`；`production_evidence=absent` |
-| 已合并重点 | Query Understanding v6；RAG fail-closed 加固；Qdrant 生命周期契约与加固 |
-| 未合并重点 | `codex/object-storage-consistency@c924035522f4429205e7d5a6a71fc7c7eb5a3afb` |
-| Sprint 2 产品化边界 | Worker 已有 XLSX/CSV/PPTX parser 和 OCR 适配器，但 API/Web 上传未开放这些表格/幻灯片格式，生产 ingestion 未注入 OCR engine；Sprint 2 不能作为整体交付关闭 |
-| 最高优先级缺口 | Q18 冲突证据决策、v6 冻结评测、Sprint 2 产品化与评测资产、Sprint 3 资产、尚未接入的 CI 门禁 |
 
-## 4. 环境矩阵
+## 4. 环境与门禁矩阵
 
-| 环境 | 提交 | `verification_state` | `deployment_state` | 证据与边界 |
+| 环境/门禁 | 提交 | `code_state` | `verification_state` | 当前边界 |
 | --- | --- | --- | --- | --- |
-| local-dev | source checkout 报告为 `3c51c2d1961cc2747bd2dcbadce4383e4380b96f`；运行 artifact revision 未知 | `unverified` | `not_deployed` | 2026-08-22 观察到 Web HTTP 200、API healthy、RAG healthy、Worker/Relay running；Qdrant 在观察时 962/962 Point 的 payload 版本计数一致，点数是会变化的瞬时值。Compose 本地镜像使用 `:local` 标签且无不可变 commit/revision；这是无法归因的运行观察，不构成部署状态证据，也不能把容器健康归因成 `verified_main@3c51c2d` |
-| CI | 配置来源基线 `3c51c2d1961cc2747bd2dcbadce4383e4380b96f` | `unverified` | `not_deployed` | 仓库配置不能替代 CI run 历史；已接入与待接入门禁见下表 |
-| staging | — | `unverified` | `not_deployed` | 没有可复核部署记录 |
-| production | — | `unverified` | `not_deployed` | 没有可复核部署、冒烟或监控记录；[开发基础设施说明](<../infra/README.md>)明确当前 Compose 不具备生产安全控制 |
+| local-dev Compose | artifact revision 未知 | `merged_to_main` 的旧基线代码可运行 | `unverified` | 容器健康不等于当前候选已部署 |
+| API 隔离集成 | `3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` | `implemented_unmerged` | `verified_branch` | PostgreSQL、Redis、MinIO、Qdrant 使用独立 tmpfs；307 passed、0 skipped；迁移到 `20260822_0012`；清理后无测试容器、网络或新卷 |
+| Sprint 0–3 资产与 manifest | `3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` | `implemented_unmerged` | `verified_branch` | 25 个 manifest 资产；Sprint 0 为 20 条，Sprint 1 为 30 条，Sprint 2 为 30 条，Sprint 3 为 48 条 |
+| Sprint 2 确定性门禁 | 同上 | `implemented_unmerged` | `verified_branch` | dev 14/14、validation 8/8，均为 `release` |
+| Sprint 3 v6 确定性门禁 | 同上 | `implemented_unmerged` | `verified_branch` | dev 24/24、validation 12/12，安全通过 12/12，均为 `release`；final 未加载、未执行 |
+| GitHub Actions 配置 | 同上 | `implemented_unmerged` | `unverified` | workflow 已包含资产、确定性评测、四应用检查和 API 真实集成；尚无该候选的 CI run URL |
+| Qdrant lifecycle CI | runner 已在 `main` | `planned` | `unverified` | 独立 runner 尚未接入 `.github/workflows/quality.yml` 必需检查 |
+| staging / production | — | `planned` | `unverified` | 没有不可变镜像、部署、冒烟、SLO 或监控证据 |
 
-### 4.1 CI 门禁拆分
+## 5. 能力矩阵
 
-`code_state` 只描述门禁配置是否已进入 `main`；由于本文没有 CI run URL 或不可变运行记录，以下各项的 `verification_state` 均为 `unverified`。
+### 5.1 已进入 main
 
-| 门禁 | `code_state` | `verification_state` | main 证据 | 当前边界 |
+| 能力 | `code_state` | `verification_state` | 证据与边界 |
+| --- | --- | --- | --- |
+| Sprint 0/1 入库、租户授权、Hybrid RAG、Citation、对话与反馈 | `merged_to_main` | `unverified` | 历史实现已在 main；未在当前 main 重新形成不可变运行报告 |
+| Query Understanding v6 与 RAG fail-closed | `merged_to_main` | `unverified` | v6、reranker 不可用和含糊查询早停已在 main；冻结 v6 评测修复仍只在集成候选 |
+| Qdrant 生命周期契约、初始化、重建、切换与回滚 | `merged_to_main` | `unverified` | 当前 main 基线 `3c51c2d`；CI 必需门禁仍缺失 |
+| Worker XLSX/CSV/PPTX parser 与 OCR 适配器 | `merged_to_main` | `unverified` | API/Web 未开放对应格式；生产 ingestion 未注入 OCR engine |
+
+### 5.2 已验证的集成候选
+
+| 能力 | 来源 | `code_state` | `verification_state` | 边界 |
 | --- | --- | --- | --- | --- |
-| Sprint 0 评测资产 validator | `merged_to_main` | `unverified` | [quality workflow](<../.github/workflows/quality.yml>) 调用 `validate_sprint0_evaluation.py`；基线锚点 `7d59f455ef5d4686788036e76c04608dc3218e1a` | 配置已存在；本文没有对应 CI run 历史 |
-| API 隔离集成全目录 + 零 skip | `merged_to_main` | `unverified` | `24dc88fbb82219c8f16893490b68b8d80aabe58c`；[runner](<../infra/scripts/run-api-integration-tests.sh>) 执行 `pytest tests -q --fail-on-skipped`，并由 [quality workflow](<../.github/workflows/quality.yml>) 调用 | 配置已进入 main；本文没有对应 CI run 历史 |
-| Sprint 1 validator 接入 CI | `planned` | `unverified` | [validator](<../scripts/validate_sprint1_evaluation.py>) 已存在，但 [quality workflow](<../.github/workflows/quality.yml>) 未调用 | 需要接入必需检查并保存运行证据 |
-| Sprint 2/3 评测资产、validator 与 manifest | `planned` | `unverified` | 仅见 [CI 质量门禁提案](<./evaluation/ci-quality-gates-proposal.md>) | 资产、manifest 和 runner 尚未落地 |
-| Qdrant lifecycle 集成门禁 | `planned` | `unverified` | [隔离 runner](<../infra/scripts/run-qdrant-lifecycle-integration-tests.sh>) 已存在，但 [quality workflow](<../.github/workflows/quality.yml>) 未调用 | 需要接入必需检查并保存运行证据 |
+| 对象存储 Object Write Intent、不可变写入、歧义提交读回和独立 Reconciler | `codex/object-storage-consistency@c924035522f4429205e7d5a6a71fc7c7eb5a3afb` | `implemented_unmerged` | `verified_branch` | API 真实集成覆盖迁移、MinIO 条件写入、恢复、lease 和多副本安全；未进入 main、未部署 |
+| Sprint 0–3 SHA-256 manifest、validator、统一报告和 CI 门禁 | `codex/evaluation-ci-gates@e8a80f6ace096af518266089e3efc9fabc105956` | `implemented_unmerged` | `verified_branch` | dev/validation 确定性门禁通过；真实 LLM、成本预算和受保护 workflow 尚未实现 |
+| Q18 与 v6 Query/冲突证据修复 | 同上 | `implemented_unmerged` | `verified_branch` | 冲突在生成前进入 `needs_clarification`；没有修改 SSE/HTTP 公共契约 |
+| 当前状态 SSOT 与历史文档降级 | `codex/project-status-ssot@eb1f43f6165de45f2aa852d3da43887cda344728` | `implemented_unmerged` | `verified_branch` | 本文只有随集成候选进入 main 后才成为权威 main 状态 |
 
-## 5. 已进入 main 的能力矩阵
+## 6. 集成候选已关闭事项
 
-| 能力 | `design_state` | `code_state` | `verification_state` | `deployment_state` | main 证据 | 验证边界 |
-| --- | --- | --- | --- | --- | --- | --- |
-| Sprint 0/1 入库、受权检索、Hybrid RAG、Citation、对话与反馈基线 | `approved` | `merged_to_main` | `unverified` | `not_deployed` | Sprint 0 边界 `7d59f455ef5d4686788036e76c04608dc3218e1a`；Sprint 1 完成 `654e552e50815fc5965f1e2ed88cddc123df14ea`；见 [Sprint 0 收尾快照](<./Sprint0-第一阶段收尾记录.md>)和 [Sprint 1 演示快照](<./Sprint1-第二阶段演示文档.md>) | 历史 dev/E2E 证据未在本文权威基线上完整复验；不外推为当前 dev 或生产部署 |
-| Query Understanding v6 | `approved` | `merged_to_main` | `unverified` | `not_deployed` | `398061be115518a2f470c2699de0a05f881c6492`；实现见 [query_understanding.py](<../apps/rag-service/src/retrieval/query_understanding.py>)和 [graph.py](<../apps/rag-service/src/answering/graph.py>) | 代码和单测已在基线中；冻结 v6 真实评测仍缺失，且无可归因 artifact 部署证据 |
-| RAG fail-closed：reranker 不可用与歧义查询拒绝 | `approved` | `merged_to_main` | `unverified` | `not_deployed` | `c3ea0e32c9112710138a5a37df2486574fc6d36d`、`45a4fb7c971b872a37181d26db861d2526222fb7` | 本地 RAG healthy 不能归因到这两项 main 能力，也不等同于故障场景的当前基线复验 |
-| Sprint 2 Worker parser 与 OCR 适配器 | `approved` | `merged_to_main` | `unverified` | `not_deployed` | XLSX/CSV/PPTX parser `0bfc156a2509f5c227584cab2f3926f71a2752cd`；OCR 适配器 `dfa660b6fd0a81703f005e7e9609fec06326fba0`；见 [document_parser.py](<../apps/data-worker/src/parsers/document_parser.py>)和 [ocr.py](<../apps/data-worker/src/parsers/ocr.py>) | [API allowlist](<../apps/api/src/modules/document/service.py>)与 [Web allowlist](<../apps/web/src/features/documents/file-validation.ts>)未开放 XLSX/CSV/PPTX；[生产 ingestion](<../apps/data-worker/src/services/ingestion.py>)未传 `ocr_engine`，扫描 PDF 会进入 `ocr_unavailable` |
-| Qdrant 生命周期：命名、初始化、校验、重建、切换与回滚加固 | `approved` | `merged_to_main` | `unverified` | `not_deployed` | 截至 `3c51c2d1961cc2747bd2dcbadce4383e4380b96f`；实现见 [qdrant_lifecycle.py](<../apps/data-worker/src/indexing/qdrant_lifecycle.py>)和 [rebuild_collection.py](<../apps/data-worker/src/rebuild_collection.py>) | 2026-08-22 观察时当前集合 payload 版本计数一致，962/962 点数为瞬时观察；运行 artifact 无法归因到本能力提交，生命周期转换也未在本文基线上完整复验 |
-
-## 6. 未合并交付
-
-| 交付 | `code_state` | `verification_state` | 与 main 的关系 | 进入当前能力的条件 |
+| ID | 原优先级 | 事项 | 候选状态 | 证据 |
 | --- | --- | --- | --- | --- |
-| 对象存储一致性 | `implemented_unmerged` | `unverified` | `codex/object-storage-consistency@c924035522f4429205e7d5a6a71fc7c7eb5a3afb`；该提交不是权威基线祖先 | 完成审查并进入 `main`，随后在新的权威基线上复验；在此之前不得写入 main 能力或任何部署结论 |
+| STATUS-P0-01 | P0 | 冻结 Sprint 3 v6 dev/validation/final 资产和 fixture 哈希 | `verified_branch` | 24/12/12 划分、manifest 与 validator 已落地；final 被审批变量保护且未执行 |
+| STATUS-P0-02 | P0 | Sprint 2 数据工程评测资产和 runner | `verified_branch` | 14/8/8 划分，覆盖解析、OCR 失败、去重、质量、Parent-Child 和权限 metadata |
+| STATUS-P0-03A | P0 | Sprint 0–3 资产、确定性评测和 API 零 skip 接入 CI | `verified_branch` | 本地 workflow 契约测试与真实 runner 通过；仍需合并后的 GitHub CI run |
+| STATUS-P0-04 | P0 | Q18 冲突证据决策 | `verified_branch` | Sprint 3 dev/validation 与 RAG 263 项测试通过，冲突路径零生成调用 |
+| STATUS-P1-01 | P1 | 对象存储一致性 | `verified_branch` | API 真实集成 307 passed/0 skipped，迁移 `0012` 和 Reconciler 已验证 |
 
 ## 7. 唯一未完成清单
 
-此表是项目 P0–P2 未完成工作的唯一登记处。历史 Sprint 文档中的待办只用于解释其快照，不构成新的当前清单。
+历史 Sprint 文档中的待办不再构成当前清单。
 
-| ID | 优先级 | 工作 | 状态 | 完成定义 | 责任 | 依据 |
-| --- | --- | --- | --- | --- | --- | --- |
-| STATUS-P0-01 | P0 | 冻结 Sprint 3 Query Understanding v6 的 dev、validation、final 评测资产与 fixture 哈希 | `planned` | 资产、schema、manifest、validator 和 runner 可重复执行；final 不参与调参；报告绑定完整 commit 与配置版本 | 主控/E2E | [CI 质量门禁提案](<./evaluation/ci-quality-gates-proposal.md>) |
-| STATUS-P0-02 | P0 | 建立 Sprint 2 数据工程评测资产与确定性 runner | `planned` | 覆盖解析、OCR 失败、去重、质量分、Parent-Child 和权限 Metadata；资产冻结且 runner 可在隔离环境复现 | 主控/Data Worker | [CI 质量门禁提案](<./evaluation/ci-quality-gates-proposal.md>) |
-| STATUS-P0-03 | P0 | 将尚未接入的评测与生命周期检查纳入 CI 强制门禁 | `planned` | PR 与 `main` 的必需检查新增 Sprint 1 validator、Sprint 2/3 资产与 manifest、Qdrant lifecycle；既有 API 全目录零 skip 门禁保持启用；失败不能以跳过替代 | 主控 | [现有 workflow](<../.github/workflows/quality.yml>)、[CI 质量门禁提案](<./evaluation/ci-quality-gates-proposal.md>) |
-| STATUS-P0-04 | P0 | 修复 Q18 冲突证据决策 | `planned` | 当授权证据同时给出 70°C 与 60°C 上限时，`evidence_decision` 检出同主题冲突，冻结 Q18 返回 `needs_clarification`；新增确定性回归并在冻结 runner 中复验 | A RAG/主控 | [Q18 冻结样本](<./evaluation/sprint1-qa-dev-v1.jsonl>)、[D13 历史记录](<./协作状态.md>)、[当前决策节点](<../apps/rag-service/src/answering/graph.py>)、[演示边界](<./Sprint1-第二阶段演示文档.md>) |
-| STATUS-P0-05 | P0 | 开放 XLSX/CSV 产品上传链路 | `planned` | API MIME/扩展名校验和 Web accept/前置校验允许 XLSX/CSV；上传后走生产 ingestion 并有 API、Web、Worker 端到端测试 | B API/C Web/D Worker | [Worker parser](<../apps/data-worker/src/parsers/document_parser.py>)、[API allowlist](<../apps/api/src/modules/document/service.py>)、[Web allowlist](<../apps/web/src/features/documents/file-validation.ts>) |
-| STATUS-P0-06 | P0 | 为生产 ingestion 注入 OCR engine | `planned` | Worker 启动按配置创建并注入 OCR engine；扫描 PDF 在引擎可用时完成解析，在不可用时保留明确 `ocr_unavailable`；覆盖生产 wiring 与失败路径测试 | D Worker | [ingestion wiring](<../apps/data-worker/src/services/ingestion.py>)、[Worker entrypoint](<../apps/data-worker/src/main.py>)、[OCR adapter](<../apps/data-worker/src/parsers/ocr.py>) |
-| STATUS-P1-01 | P1 | 对象存储一致性交付进入 main | `implemented_unmerged` | `c924035522f4429205e7d5a6a71fc7c7eb5a3afb` 所在分支通过审查、合并，并在新 main 基线上完成相关验证 | 主控/API | 分支 `codex/object-storage-consistency` |
-| STATUS-P1-02 | P1 | Sprint 3 置信度分级与条件化回答 | `planned` | `evidence_decision` 输出可解释等级；中置信回答明确条件与限制；契约、API、Web 和评测保持一致 | A RAG/主控 | [Sprint 3 历史快照](<./协作状态-Sprint3.md>) |
-| STATUS-P1-03 | P1 | 受保护的 v6 真实 validation 与延迟/成本预算 | `planned` | 在指定 commit、冻结资产和完整配置下运行；记录真实或明确标注估算的成本，形成不可变报告和预算基线 | 主控/E2E | [CI 质量门禁提案](<./evaluation/ci-quality-gates-proposal.md>) |
-| STATUS-P1-04 | P1 | 开放 PPTX 产品上传链路 | `planned` | API MIME/扩展名校验和 Web accept/前置校验允许 PPTX；上传后走生产 ingestion 并有 API、Web、Worker 端到端测试 | B API/C Web/D Worker | [Worker parser](<../apps/data-worker/src/parsers/document_parser.py>)、[API allowlist](<../apps/api/src/modules/document/service.py>)、[Web allowlist](<../apps/web/src/features/documents/file-validation.ts>) |
-| STATUS-P2-01 | P2 | Claim-Evidence Validation | `planned` | 关键绝对化 Claim 逐条校验 Citation；无证据支撑的结论不作为确定事实输出；回归集覆盖失败路径 | A RAG | [Sprint 3 历史快照](<./协作状态-Sprint3.md>) |
-| STATUS-P2-02 | P2 | 高风险问题人工审核路径 | `planned` | 确定存储模型和契约，完成审核标记与只读查询接口，并有权限与审计测试 | B API/主控 | [Sprint 3 历史快照](<./协作状态-Sprint3.md>) |
+| ID | 优先级 | 工作 | 状态 | 完成定义 |
+| --- | --- | --- | --- | --- |
+| STATUS-P0-07 | P0 | 将最终集成候选进入 main 并复验 | `in_progress` | 先建立远端备份；审查集成 diff；合并到 main；基于新 main 运行必需检查并把本文 `authority` 改为 `authoritative` |
+| STATUS-P0-08 | P0 | 将 Qdrant lifecycle runner 纳入 CI 必需检查 | `planned` | workflow 在隔离 Qdrant 上执行 lifecycle runner，失败或 skip 均阻断 |
+| STATUS-P0-05 | P0 | 开放 XLSX/CSV 产品上传链路 | `planned` | API/Web 允许格式，真实上传走完整 ingestion，并有跨服务 E2E |
+| STATUS-P0-06 | P0 | 为生产 ingestion 注入 OCR engine | `planned` | Worker 镜像安装并按配置注入 OCR；扫描 PDF 成功和不可用路径均有 E2E |
+| STATUS-P1-03 | P1 | 受保护的 v6 真实 validation、延迟和成本预算 | `planned` | 只运行冻结 validation，绑定 commit/config/model，保存不可变报告；final 仍需单独审批 |
+| STATUS-P1-02 | P1 | 置信度分级与条件化回答 | `planned` | 服务端证据指标输出 high/medium/low，契约、API、Web 和评测一致 |
+| STATUS-P1-05 | P1 | 登录限流、持久审计和 cookie 写请求 CSRF 防护 | `planned` | 账号/IP 双桶限流；审计表和查询；Origin/Referer 或 token 校验；生产强制 Secure Cookie |
+| STATUS-P1-06 | P1 | 可观测性、SLO、告警和备份恢复演练 | `planned` | 指标、trace、集中日志、积压/失败告警；PostgreSQL/MinIO/Qdrant 备份恢复有演练证据 |
+| STATUS-P1-07 | P1 | staging 与不可变部署来源 | `planned` | 镜像 digest/revision、在线迁移、冒烟、回滚和环境记录可复核 |
+| STATUS-P1-04 | P1 | 开放 PPTX 产品上传链路 | `planned` | API/Web/Worker 端到端通过并纳入回归 |
+| STATUS-P2-01 | P2 | Claim-Evidence Validation | `planned` | 关键 claim 逐条校验 citation，unsupported/contradicted 不作为确定事实 |
+| STATUS-P2-02 | P2 | 高风险人工审核路径 | `planned` | `needs_review` 契约、存储、权限、审计和只读审核接口闭环 |
+| STATUS-P2-03 | P2 | 性能、容量和故障注入基线 | `planned` | 上传、ingestion、检索和生成具有 p50/p95/p99、容量模型及 Redis/Qdrant/MinIO/PostgreSQL 故障恢复证据 |
 
-## 8. 风险与阻塞
+## 8. 风险与控制
 
-| ID | 等级 | 事实 | 控制规则 |
+| ID | 等级 | 当前事实 | 控制规则 |
 | --- | --- | --- | --- |
-| R-01 | 高 | 没有可归因的 dev、staging 或 production 部署证据 | 对外表述限定为已合并或本地 dev 观察；只有不可变 artifact revision、部署记录和环境验证齐备后才能提升能力的 `deployment_state` |
-| R-02 | 高 | Q18 冲突决策、v6、Sprint 2/3 冻结评测及部分 CI 强制门禁缺失 | STATUS-P0-01 至 STATUS-P0-04 关闭前，不把本地运行观察等同于完整质量门禁 |
-| R-03 | 中 | 对象存储一致性仅存在于未合并分支 | 只在“未合并交付”中跟踪，不能关闭 main 能力缺口 |
-| R-04 | 中 | 历史文档曾同时维护当前状态并发生漂移 | 旧文档统一降级为非权威快照；所有当前状态和未完成项只更新本文 |
-| R-05 | 高 | Sprint 2 parser 代码已进入 main，但上传入口和 OCR 生产 wiring 未闭环 | STATUS-P0-05、STATUS-P0-06、STATUS-P1-04 关闭前，不把 Sprint 2 数据格式能力表述为产品已交付 |
-| R-06 | 中 | local-dev 容器没有不可变 commit/revision 标签 | 健康观察保持 `verification_state=unverified`；只有 artifact digest 或 revision 与基线可核对后才能归因到具体 main commit |
+| R-01 | 高 | 集成候选及三个来源分支均只存在本地 | 未建立远端备份且未进入 main 前，不把候选能力写成已交付 |
+| R-02 | 高 | 没有 staging 或 production 证据 | 只表述为本地/隔离验证，不声称生产可用 |
+| R-03 | 中 | Sprint 3 final 未执行 | final 继续冻结；只有新的明确审批才允许执行 |
+| R-04 | 中 | 没有真实模型延迟与成本预算 | 确定性 `release` 不替代真实 LLM validation |
+| R-05 | 高 | parser 与产品入口、OCR wiring 尚未闭环 | 完成 STATUS-P0-05、P0-06、P1-04 前，不表述为产品已支持 XLSX/CSV/PPTX/扫描 PDF |
+| R-06 | 中 | 当前 Compose 使用开发账户、开放本地端口、非 TLS MinIO、未认证 Redis/Qdrant | 仅用于开发和隔离测试；不得直接作为生产部署清单 |
+| R-07 | 低 | 现有依赖产生 Starlette/httpx、SQLAlchemy cartesian product、SWIG/fitz 弃用警告 | 建立独立技术债任务，升级或修正前保持告警可见，不以过滤方式隐藏 |
 
-## 9. 证据索引
+## 9. 验证证据
 
-### 9.1 Git 锚点
+验证提交：`3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e`，日期：2026-08-24。
 
-| 证据 | 完整提交 | 当前判定 |
-| --- | --- | --- |
-| Sprint 0 边界 | `7d59f455ef5d4686788036e76c04608dc3218e1a` | 已进入权威基线 |
-| Sprint 1 完成 | `654e552e50815fc5965f1e2ed88cddc123df14ea` | 已进入权威基线 |
-| Sprint 2 OCR 基础 | `dfa660b6fd0a81703f005e7e9609fec06326fba0` | OCR 适配器已进入权威基线，生产 wiring 未完成 |
-| Sprint 2 XLSX/CSV/PPTX parser | `0bfc156a2509f5c227584cab2f3926f71a2752cd` | parser 已进入权威基线，产品上传入口未完成 |
-| Query Understanding v6 | `398061be115518a2f470c2699de0a05f881c6492` | 已进入权威基线 |
-| RAG reranker fail-closed | `c3ea0e32c9112710138a5a37df2486574fc6d36d` | 已进入权威基线 |
-| RAG ambiguous-query fail-closed | `45a4fb7c971b872a37181d26db861d2526222fb7` | 已进入权威基线 |
-| API 隔离全目录零 skip runner | `24dc88fbb82219c8f16893490b68b8d80aabe58c` | 门禁配置已进入权威基线；无 CI run 历史证据 |
-| Qdrant 生命周期当前基线 | `3c51c2d1961cc2747bd2dcbadce4383e4380b96f` | `main` 与 `origin/main` 的本文基线 |
-| 对象存储一致性分支头 | `c924035522f4429205e7d5a6a71fc7c7eb5a3afb` | 未进入权威基线 |
+| 验证 | 结果 |
+| --- | --- |
+| API 真实隔离集成 | 307 passed、0 skipped；JUnit 0 failure/0 error/0 skip；迁移至 `20260822_0012`；runner exit 0 |
+| API 单元/条件集成收集 | 176 passed、131 skipped；这些 skip 来自未注入隔离资源，不能替代上一行零 skip 门禁 |
+| Data Worker | 235 passed；Ruff check/format 通过 |
+| RAG Service | 263 passed；Ruff check/format 通过 |
+| Web | 188 passed；typecheck、lint、Next.js 生产 build 通过 |
+| Sprint 2 deterministic | dev 14/14、validation 8/8，recommendation=`release` |
+| Sprint 3 deterministic | dev 24/24、validation 12/12，recommendation=`release`；安全 12/12；final 未执行 |
+| Compose/runner | 测试 Compose 解析通过；四个数据目录均为 tmpfs；真实 runner 清理后无测试容器、网络或新 Docker volume |
 
-### 9.2 运行与评测证据
+评测详细证据见 [RAG v6 修复报告](<./superpowers/reports/2026-08-23-rag-v6-query-conflict-remediation-report.md>)。该历史报告绑定原评测分支；本节记录本次最终集成候选的重新验证结果。
 
-- 2026-08-22 local-dev 健康观察：source checkout 报告为 `3c51c2d1961cc2747bd2dcbadce4383e4380b96f`；Web HTTP 200、API healthy、RAG healthy、Worker/Relay running。运行容器没有不可变 commit/revision 标签，artifact provenance 未证明，因此保持 `verification_state=unverified`。
-- 同次 Qdrant 观察中，962/962 Point 的 payload 版本计数一致；该点数是会随数据变化的瞬时值，不是长期基线。
-- [Q18 冻结样本](<./evaluation/sprint1-qa-dev-v1.jsonl>)期望 `needs_clarification`；[历史 D13](<./协作状态.md>)记录实际为 `answered`，且当时 `evidence_decision` 没有冲突检测。
-- [Sprint 0 评测说明](<./evaluation/README.md>)及其 20 条冻结资产当前可通过结构校验。
-- [Sprint 1 评测契约](<./evaluation/sprint1-qa.README.md>)及 dev 12、validation 8、final 10 共 30 条资产当前可通过结构校验。
-- [CI 质量门禁提案](<./evaluation/ci-quality-gates-proposal.md>)是待落实方案，不是已生效门禁证据。
+## 10. 更新责任
 
-## 10. 更新责任与证据规则
-
-1. `owner` 负责内容更新，`approver` 负责证据复核；影响能力、契约、迁移、质量门禁或部署状态的变更必须同步更新本文，或在变更说明中明确 `status-impact: none` 及理由。
-2. `merged_to_main` 必须提供完整 40 位提交，并证明它是 `baseline_commit` 的祖先。
-3. `verified_main` 必须绑定权威基线、验证范围、命令或运行记录和日期；分支测试最高只能记为 `verified_branch`。
-4. `dev`、`staging`、`production` 分别记录，进入 `main` 不代表进入任何部署环境。
-5. 运行健康只有在不可变 artifact digest 或 revision 与权威基线可核对时才能归因到具体 main commit；否则 `verification_state` 保持 `unverified`。
-6. 没有生产部署提交、运行记录和环境验证时，`deployment_state` 必须保持 `not_deployed`，`production_evidence` 必须保持 `absent`。
-7. 未合并分支不能关闭本文的 main 能力或未完成项；合并后还需在新权威基线上复验并更新本文。
-8. 所有内部文档链接使用可解析的相对路径；历史文档只保留阶段事实和证据，不再维护滚动当前状态。
-9. 每次更新同时修改 `as_of`、`baseline_commit`、相关矩阵和变更记录；超过 `next_review` 未复核时，读者应把易变运行事实视为过期证据。
+1. `owner` 更新事实，`approver` 复核证据。
+2. 影响能力、迁移、契约、CI 或部署状态的变更必须同步更新本文，或明确记录 `status-impact: none`。
+3. 分支测试不能替代 main 验证；main 验证不能替代 staging/production 证据。
+4. `merged_to_main` 必须证明提交是权威 main 祖先；`verified_main` 必须绑定新的 main 提交和运行证据。
+5. 运行健康必须能通过不可变 artifact digest/revision 归因，否则不提升部署状态。
+6. 超过 `next_review` 未复核时，易变运行事实视为过期。
 
 ## 11. 变更记录
 
 | 日期 | 基线 | 变更 |
 | --- | --- | --- |
-| 2026-08-22 | `3c51c2d1961cc2747bd2dcbadce4383e4380b96f` | 建立唯一项目状态与未完成清单；将历史上下文和 Sprint 状态降级为非权威快照 |
-| 2026-08-22 | `3c51c2d1961cc2747bd2dcbadce4383e4380b96f` | 补录 Q18 与 Sprint 2 产品化缺口；拆分 CI 已接入/待接入状态；收紧 local-dev artifact provenance 和瞬时 Qdrant 计数边界 |
+| 2026-08-22 | `3c51c2d1961cc2747bd2dcbadce4383e4380b96f` | 建立唯一状态与未完成清单，将历史 Sprint 文档降级为快照 |
+| 2026-08-24 | `3f46c4f9c44bc1fa13bafdb4f4bc5ce33cdbf44e` | 记录对象存储、评测/CI、RAG v6 修复和 SSOT 的最终集成候选及完整隔离验证；保留 main、生产与真实模型边界 |
