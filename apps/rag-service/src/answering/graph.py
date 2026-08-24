@@ -1,7 +1,7 @@
 """LangGraph one-way state graph for the internal answer stream.
 
 authorize_scope → query_understand → (refuse | retrieve_parallel → fuse →
-rerank → (refuse | build_context → evidence_decision →
+rerank → (refuse | build_context → detect_conflict → evidence_decision →
 (generate → validate_citations | refuse))) → END
 
 This is a plain control-flow graph: no tools, no loops, no agent. Retrieval
@@ -47,6 +47,7 @@ from retrieval.candidates import (
     ScoredCandidate,
     fuse_candidates,
 )
+from retrieval.conflicts import EvidenceConflict, detect_evidence_conflicts
 from retrieval.context import ContextBuilder, ContextSelection, Evidence
 from retrieval.enrichment import ChunkEnrichmentService
 from retrieval.keyword import KeywordRetrievalService
@@ -62,6 +63,16 @@ _RERANKER_UNAVAILABLE_MESSAGE = "安全排序服务暂不可用，请稍后重�
 
 class EventEmitter(Protocol):
     async def __call__(self, name: str, data: BaseModel) -> None: ...
+
+
+class ConflictDetector(Protocol):
+    def __call__(
+        self,
+        query: str,
+        evidence: tuple[Evidence, ...],
+        *,
+        minimum_score: float,
+    ) -> tuple[EvidenceConflict, ...]: ...
 
 
 class AnswersState(TypedDict, total=False):
@@ -117,6 +128,7 @@ def build_answers_graph(
     history_revalidator: Callable[[AnswersStreamRequest], Awaitable[list[Evidence]]],
     enrichment: ChunkEnrichmentService,
     query_understanding: QueryUnderstandingService,
+    conflict_detector: ConflictDetector = detect_evidence_conflicts,
 ) -> Any:
     """Compile the one-way answer pipeline graph bound to the given services."""
     graph = StateGraph(AnswersState)
@@ -355,6 +367,43 @@ def build_answers_graph(
             "context_evidence_count": len(context.evidence),
         }
 
+    def detect_conflict(state: AnswersState) -> dict[str, Any]:
+        request = state["request"]
+        minimum_score = (
+            settings.sensitive_evidence_min_score
+            if state.get("query_risk") == "sensitive"
+            else settings.evidence_min_score
+        )
+        try:
+            conflicts = conflict_detector(
+                state.get("rewritten_query", request.query),
+                state["context"].evidence,
+                minimum_score=minimum_score,
+            )
+        except Exception as error:
+            logger.warning(
+                "evidence_conflict_detection_failed trace_id=%s error_type=%s",
+                request.trace_id,
+                type(error).__name__,
+            )
+            return {
+                "decision": "refuse",
+                "refusal_type": "needs_clarification",
+                "refusal_message": _NEEDS_CLARIFICATION_MESSAGE,
+            }
+        if conflicts:
+            logger.info(
+                "evidence_conflict_detected trace_id=%s conflict_count=%d",
+                request.trace_id,
+                len(conflicts),
+            )
+            return {
+                "decision": "refuse",
+                "refusal_type": "needs_clarification",
+                "refusal_message": _NEEDS_CLARIFICATION_MESSAGE,
+            }
+        return {"decision": "continue"}
+
     def evidence_decision(state: AnswersState) -> dict[str, Any]:
         if state.get("needs_clarification", False):
             return {
@@ -538,6 +587,7 @@ def build_answers_graph(
     graph.add_node("rerank", rerank)
     graph.add_node("expand_parent", expand_parent)
     graph.add_node("build_context", build_context)
+    graph.add_node("detect_conflict", detect_conflict)
     graph.add_node("evidence_decision", evidence_decision)
     graph.add_node("generate", generate)
     graph.add_node("validate_citations", validate_citations)
@@ -562,7 +612,12 @@ def build_answers_graph(
         "rerank", _route_on_decision, {"continue": "expand_parent", "refuse": "refuse"}
     )
     graph.add_edge("expand_parent", "build_context")
-    graph.add_edge("build_context", "evidence_decision")
+    graph.add_edge("build_context", "detect_conflict")
+    graph.add_conditional_edges(
+        "detect_conflict",
+        _route_on_decision,
+        {"continue": "evidence_decision", "refuse": "refuse"},
+    )
     graph.add_conditional_edges(
         "evidence_decision", _route_on_decision, {"generate": "generate", "refuse": "refuse"}
     )

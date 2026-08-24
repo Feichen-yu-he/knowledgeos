@@ -1,0 +1,3 @@
+anchor,device,temperature_c,rule
+S2-A03,ZX-900,70,high-temperature alarm
+S2-A04,ZX-900,55,recovery threshold

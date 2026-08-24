@@ -241,10 +241,19 @@ def test_configured_but_unreachable_minio_fails_instead_of_skipping_or_usage_err
 
 
 def _write_fake_command(path: Path, command_name: str) -> None:
-    path.write_text(
-        f'#!/usr/bin/env bash\nprintf \'{command_name} %s\\n\' "$*" >> "$COMMAND_LOG"\n',
-        encoding="utf-8",
-    )
+    body = f'#!/usr/bin/env bash\nprintf \'{command_name} %s\\n\' "$*" >> "$COMMAND_LOG"\n'
+    if command_name == "uv":
+        body += (
+            'for argument in "$@"; do\n'
+            '  case "$argument" in\n'
+            '    --junitxml=*) junit_path="${argument#--junitxml=}"; '
+            'mkdir -p "$(dirname "$junit_path")"; '
+            'printf \'<testsuite tests="4" failures="0" errors="0" skipped="0"/>\\n\' '
+            '> "$junit_path" ;;\n'
+            "  esac\n"
+            "done\n"
+        )
+    path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
 
 
@@ -282,6 +291,7 @@ def test_integration_runner_executes_the_complete_api_suite_with_zero_skip_gate(
     fake_bin.mkdir()
     _write_fake_command(fake_bin / "docker", "docker")
     _write_fake_command(fake_bin / "uv", "uv")
+    _write_fake_command(fake_bin / "python3", "python3")
     command_log = tmp_path / "commands.log"
     environment = os.environ.copy()
     environment["PATH"] = f"{fake_bin}:{environment['PATH']}"
@@ -299,7 +309,15 @@ def test_integration_runner_executes_the_complete_api_suite_with_zero_skip_gate(
     assert result.returncode == 0, result.stdout + result.stderr
     commands = command_log.read_text(encoding="utf-8").splitlines()
     pytest_commands = [command for command in commands if command.startswith("uv run pytest")]
-    assert pytest_commands == ["uv run pytest tests -q --fail-on-skipped"]
+    assert len(pytest_commands) == 1
+    assert pytest_commands[0].startswith("uv run pytest tests -q --fail-on-skipped --junitxml=")
+    assert pytest_commands[0].endswith(
+        "/artifacts/evaluation/api-integration/api-integration-junit.xml"
+    )
+    junit_commands = [command for command in commands if command.startswith("python3 ")]
+    assert len(junit_commands) == 1
+    assert "scripts/assert_pytest_junit.py" in junit_commands[0]
+    assert "--require-tests --max-failures 0 --max-errors 0 --max-skips 0" in junit_commands[0]
 
 
 def test_integration_runner_fails_when_a_new_docker_volume_remains(tmp_path: Path) -> None:

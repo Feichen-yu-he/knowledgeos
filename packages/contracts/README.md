@@ -12,6 +12,10 @@ Contracts are frozen by the coordination window. Changing a frozen contract requ
 | Public conversation Q&A API | `conversations-api.openapi.v1.json` | v1 | Frozen (Sprint 1, 2026-08-16) | Web, API, E2E |
 | Internal RAG answers stream | `rag-answers-stream.v1.json` | v1 | Frozen (Sprint 1, 2026-08-16) | API (caller), RAG Service (implementer) |
 | Sprint 1 Q&A evaluation line | `evaluation-sprint1-qa.v1.json` | v1 | Frozen (Sprint 1, 2026-08-16) | E2E window, evaluation validator |
+| Evaluation manifest | `evaluation-manifest.v1.json` | v1 | Approved (2026-08-22) | Asset validator, all evaluation runners |
+| Unified evaluation report | `evaluation-report.v1.json` | v1 | Approved (2026-08-22) | Deterministic and real runners, CI |
+| Sprint 2 data-engineering evaluation line | `evaluation-sprint2-data-engineering.v1.json` | v1 | Approved (2026-08-22) | Data Worker evaluation runner |
+| Sprint 3 v6 Query evaluation line | `evaluation-sprint3-query.v1.json` | v1 | Approved (2026-08-22) | RAG deterministic and real runners |
 
 ## Ingestion job queued event v1
 
@@ -54,3 +58,12 @@ The existing Sprint 0 endpoint `POST /internal/v1/retrievals/vector-search` stay
 `evaluation-sprint1-qa.v1.json` is the JSON Schema for each line of the second-stage Q&A evaluation JSONL (`docs/evaluation/sprint1-qa-v1.jsonl`, produced by the E2E window). The category set and required distribution are described in `docs/evaluation/sprint1-qa.README.md`, which must ship together with the data file; the validator script enforces both the line structure and the distribution, mirroring the Sprint 0 pattern (`scripts/validate_sprint0_evaluation.py`).
 
 Evaluation assets never contain tenant ids, user ids, object keys, chunk ids, model keys, or credentials.
+
+## Sprint 0–3 evaluation quality contracts
+
+The manifest hashes the raw repository bytes of every evaluation JSONL and fixture. The
+standard-library validator also proves that the frozen commit is an ancestor and that the bytes
+have not changed since that commit. Evaluation report v1 is shared by deterministic and real
+runners; a failing case always carries at least one actionable reason. Sprint 2 and Sprint 3 final
+assets are validated and frozen during development but are not executed without the protected
+final approval boundary.

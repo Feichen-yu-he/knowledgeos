@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/evaluation-sprint2-data-engineering.v1.json",
+  "title": "KnowledgeOS Sprint 2 data-engineering evaluation line v1",
+  "$defs": {
+    "anchorArray": {"type": "array", "items": {"type": "string", "pattern": "^S2-[A-Z0-9-]+$"}, "uniqueItems": true},
+    "forbiddenAnchors": {"type": "object", "additionalProperties": false, "required": ["anchors"], "properties": {"anchors": {"$ref": "#/$defs/anchorArray"}}}
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "split", "category", "fixture", "mime_type", "operation", "parameters", "expected", "forbidden", "notes"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^S2-[DVF][0-9]{2}$"},
+    "split": {"enum": ["dev", "validation", "final"]},
+    "category": {"enum": ["parsing", "chunk_integrity", "quality_score", "dedup", "parent_child", "ocr_unavailable"]},
+    "fixture": {"type": "string", "pattern": "^docs/evaluation/fixtures/sprint2/[^/]+$"},
+    "mime_type": {"type": "string", "minLength": 1, "maxLength": 255},
+    "operation": {"type": "string", "minLength": 1, "maxLength": 64},
+    "parameters": {"type": "object"},
+    "expected": {"type": "object"},
+    "forbidden": {"type": "object"},
+    "notes": {"type": "string", "minLength": 1, "maxLength": 1000}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"category": {"const": "parsing"}}, "required": ["category"]},
+      "then": {"properties": {
+        "operation": {"const": "parse_document"},
+        "parameters": {"type": "object", "additionalProperties": false},
+        "expected": {"type": "object", "additionalProperties": false, "required": ["anchors", "format", "min_segments"], "properties": {
+          "anchors": {"$ref": "#/$defs/anchorArray", "minItems": 1},
+          "format": {"enum": ["pdf", "pdf_table", "docx", "markdown", "txt", "xlsx", "csv", "pptx"]},
+          "min_segments": {"type": "integer", "minimum": 1}
+        }},
+        "forbidden": {"$ref": "#/$defs/forbiddenAnchors"}
+      }}
+    },
+    {
+      "if": {"properties": {"category": {"const": "chunk_integrity"}}, "required": ["category"]},
+      "then": {"properties": {
+        "operation": {"const": "chunk_document"},
+        "parameters": {"type": "object", "additionalProperties": false, "required": ["target_size", "overlap"], "properties": {
+          "target_size": {"type": "integer", "minimum": 500, "maximum": 800},
+          "overlap": {"type": "integer", "minimum": 80, "maximum": 150}
+        }},
+        "expected": {"type": "object", "additionalProperties": false, "required": ["ordered_anchors", "min_chunks", "max_chunks", "overlap_range", "required_location_fields", "content_hash"], "properties": {
+          "ordered_anchors": {"$ref": "#/$defs/anchorArray", "minItems": 1},
+          "min_chunks": {"type": "integer", "minimum": 1},
+          "max_chunks": {"type": "integer", "minimum": 1},
+          "overlap_range": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 0}], "minItems": 2, "maxItems": 2},
+          "required_location_fields": {"type": "array", "items": {"enum": ["page_number", "section", "start_offset", "end_offset"]}, "minItems": 1, "uniqueItems": true},
+          "content_hash": {"const": "sha256"}
+        }},
+        "forbidden": {"$ref": "#/$defs/forbiddenAnchors"}
+      }}
+    },
+    {
+      "if": {"properties": {"category": {"const": "quality_score"}}, "required": ["category"]},
+      "then": {"properties": {
+        "operation": {"const": "score_quality"},
+        "parameters": {"type": "object", "additionalProperties": false, "required": ["profile"], "properties": {"profile": {"enum": ["complete", "sparse", "structured_table"]}}},
+        "expected": {"type": "object", "additionalProperties": false, "required": ["score_range", "monotonic_pair_id", "monotonic_relation"], "properties": {
+          "score_range": {"type": "array", "prefixItems": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "number", "minimum": 0, "maximum": 1}], "minItems": 2, "maxItems": 2},
+          "monotonic_pair_id": {"type": "string", "pattern": "^S2-[DVF][0-9]{2}$"},
+          "monotonic_relation": {"enum": ["gt", "gte", "lt", "lte"]}
+        }},
+        "forbidden": {"$ref": "#/$defs/forbiddenAnchors"}
+      }}
+    },
+    {
+      "if": {"properties": {"category": {"const": "dedup"}}, "required": ["category"]},
+      "then": {"properties": {
+        "operation": {"const": "detect_duplicate"},
+        "parameters": {"type": "object", "additionalProperties": false, "required": ["comparison_fixture"], "properties": {"comparison_fixture": {"type": "string", "pattern": "^docs/evaluation/fixtures/sprint2/[^/]+$"}}},
+        "expected": {"type": "object", "additionalProperties": false, "required": ["dedup_relation", "scope", "should_match"], "properties": {
+          "dedup_relation": {"enum": ["exact", "near", "unrelated"]},
+          "scope": {"enum": ["same_tenant_kb", "different_tenant", "different_kb", "document_family"]},
+          "should_match": {"type": "boolean"}
+        }},
+        "forbidden": {"$ref": "#/$defs/forbiddenAnchors"}
+      }}
+    },
+    {
+      "if": {"properties": {"category": {"const": "parent_child"}}, "required": ["category"]},
+      "then": {"properties": {
+        "operation": {"const": "build_parent_child"},
+        "parameters": {"type": "object", "additionalProperties": false, "required": ["parent_size", "child_size"], "properties": {
+          "parent_size": {"type": "integer", "minimum": 1},
+          "child_size": {"type": "integer", "minimum": 1}
+        }},
+        "expected": {"type": "object", "additionalProperties": false, "required": ["no_orphan", "parent_retrievable", "min_children"], "properties": {
+          "no_orphan": {"const": true},
+          "parent_retrievable": {"const": false},
+          "min_children": {"type": "integer", "minimum": 1}
+        }},
+        "forbidden": {"$ref": "#/$defs/forbiddenAnchors"}
+      }}
+    },
+    {
+      "if": {"properties": {"category": {"const": "ocr_unavailable"}}, "required": ["category"]},
+      "then": {"properties": {
+        "operation": {"enum": ["parse_document", "ingest_document"]},
+        "parameters": {"type": "object", "additionalProperties": false, "required": ["ocr_engine"], "properties": {
+          "ocr_engine": {"const": "unavailable"},
+          "retry": {"type": "boolean"}
+        }},
+        "expected": {"type": "object", "additionalProperties": false, "required": ["error_code", "chunks", "index_calls"], "properties": {
+          "error_code": {"const": "ocr_unavailable"},
+          "chunks": {"const": 0},
+          "index_calls": {"const": 0}
+        }},
+        "forbidden": {"$ref": "#/$defs/forbiddenAnchors"}
+      }}
+    }
+  ]
+}

@@ -27,3 +27,6 @@ out/
 
 # 评测租户运行期配置（含 dev 库 UUID 与评测账号口令，由 setup 脚本生成）
 scripts/eval_tenant_config.json
+
+# 本地评测报告；冻结的测试 fixture 仍单独提交
+artifacts/evaluation/

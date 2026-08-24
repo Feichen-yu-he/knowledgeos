@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledgeos.local/contracts/evaluation-report.v1.json",
+  "title": "KnowledgeOS unified evaluation report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["report_schema_version", "run_id", "evaluation", "git", "execution", "configuration", "models", "metrics", "results", "gate"],
+  "properties": {
+    "report_schema_version": {"const": "1"},
+    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+    "evaluation": {"$ref": "#/$defs/evaluation"},
+    "git": {"$ref": "#/$defs/git"},
+    "execution": {"$ref": "#/$defs/execution"},
+    "configuration": {"type": "object"},
+    "models": {"type": "object"},
+    "metrics": {"type": "object"},
+    "results": {"type": "array", "items": {"$ref": "#/$defs/caseResult"}},
+    "gate": {"$ref": "#/$defs/gate"}
+  },
+  "$defs": {
+    "strings": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "caseResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "category", "security_case", "expected", "actual", "passed", "failure_reasons", "trace_id", "attempts", "latency_ms", "result_type", "expected_evidence_anchors", "actual_evidence_anchors", "evidence_ranks", "citation_expected_count", "citation_returned_count", "citation_correct_count", "degradation_reasons", "input_tokens", "output_tokens", "cost_amount", "cost_currency", "cost_measurement"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "category": {"type": "string", "minLength": 1},
+        "security_case": {"type": "boolean"},
+        "expected": {"type": "object"},
+        "actual": {"type": "object"},
+        "passed": {"type": "boolean"},
+        "failure_reasons": {"$ref": "#/$defs/strings"},
+        "trace_id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+        "attempts": {"type": "integer", "minimum": 1},
+        "latency_ms": {"type": "integer", "minimum": 0},
+        "result_type": {"type": "string", "minLength": 1},
+        "expected_evidence_anchors": {"$ref": "#/$defs/strings"},
+        "actual_evidence_anchors": {"$ref": "#/$defs/strings"},
+        "evidence_ranks": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+        "citation_expected_count": {"type": "integer", "minimum": 0},
+        "citation_returned_count": {"type": "integer", "minimum": 0},
+        "citation_correct_count": {"type": "integer", "minimum": 0},
+        "degradation_reasons": {"$ref": "#/$defs/strings"},
+        "input_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "output_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "cost_amount": {"type": ["number", "null"], "minimum": 0},
+        "cost_currency": {"type": ["string", "null"]},
+        "cost_measurement": {"enum": ["provider_usage", "estimated", null]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"passed": {"const": true}}, "required": ["passed"]},
+          "then": {"properties": {"failure_reasons": {"maxItems": 0}}},
+          "else": {"properties": {"failure_reasons": {"minItems": 1}}}
+        }
+      ]
+    },
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint", "dataset", "version", "split", "dataset_sha256", "manifest_sha256"],
+      "properties": {
+        "sprint": {"type": "integer", "minimum": 0, "maximum": 3},
+        "dataset": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "pattern": "^v[1-9][0-9]*$"},
+        "split": {"enum": ["dev", "validation", "final"]},
+        "dataset_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "dirty"],
+      "properties": {
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dirty": {"const": false}
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["started_at", "finished_at", "duration_ms", "mode", "exit_classification"],
+      "properties": {
+        "started_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": "string", "format": "date-time"},
+        "duration_ms": {"type": "integer", "minimum": 0},
+        "mode": {"enum": ["deterministic", "real"]},
+        "exit_classification": {"enum": ["passed", "quality_failed", "configuration_failed", "infrastructure_failed"]}
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recommendation", "reason_codes"],
+      "properties": {
+        "recommendation": {"enum": ["release", "conditional_release", "block"]},
+        "reason_codes": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    }
+  }
+}

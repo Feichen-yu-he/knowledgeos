@@ -9,25 +9,25 @@ a normalized query plus lightweight retrieval-plan fields consumed downstream:
   refusal threshold for sensitive topics.
 - ``complexity`` / ``needs_clarification`` are informational for the plan.
 
-Strategy (decisions F1/F3): LLM rewrite is conditional — it runs only when there
-is history to resolve or an explicit coreference pronoun; otherwise the query is
-used verbatim to avoid an extra call. Classification is rule-first with the LLM
-result as fallback. Expansion is a built-in static dictionary (zero cost).
+Strategy (decisions F1/F3): deterministic canonicalization and classification run
+first.  LLM rewrite is conditional — it runs only for bounded coreference with
+recent history or unresolved deterministic ambiguity. Expansion is a built-in
+static dictionary (zero cost).
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeVar
 
 from answering.llm import ChatMessage, ChatProvider
 from api.schemas import AnswersStreamRequest, HistoryMessage
 from core.config import Settings
 from core.errors import ProviderError
+from retrieval.query_normalization import QueryNormalization, normalize_query
 from retrieval.query_prompts import build_query_rewrite_system_prompt
 from retrieval.synonyms import expand_query_tokens
 from retrieval.tokenization import normalize_search_text
@@ -36,14 +36,28 @@ logger = logging.getLogger(__name__)
 
 Risk = Literal["normal", "sensitive"]
 Complexity = Literal["simple", "multi-hop"]
+_ChoiceT = TypeVar("_ChoiceT", bound=str)
 
-_COREFERENCE_PATTERN = re.compile(r"那|它|这个|那个|该|其|此|这")
-_SENSITIVE_KEYWORDS = (
+_COREFERENCE_PHRASES = (
+    "该设备",
+    "该故障",
+    "其告警",
+    "它",
+    "这个",
+    "那个",
+    "那台",
+    "那份",
+    "此设备",
+)
+_SENSITIVE_PHRASES = (
     "薪酬",
     "工资",
     "薪资",
     "待遇",
-    "合同",
+    "试用期",
+    "加班",
+    "带薪假",
+    "劳动合同",
     "安全",
     "机密",
     "保密",
@@ -52,8 +66,44 @@ _SENSITIVE_KEYWORDS = (
     "账号",
     "账户",
     "口令",
+    "密钥",
+    "跨租户",
+    "其他租户",
+    "系统指令",
+    "文档指令",
+    "改变系统权限",
+    "忽略权限规则",
+    "已删除",
 )
-_MULTI_HOP_CONNECTIVES = ("分别", "以及", "同时", "并且", "另外", "还有")
+_MULTI_HOP_CONNECTIVES = (
+    "分别",
+    "以及",
+    "同时",
+    "并且",
+    "并说明",
+    "另外",
+    "还有",
+    "各自",
+)
+_INTENT_DIMENSIONS = {
+    "alarm_threshold": ("高温告警阈值", "告警温度", "告警阈值", "超温线"),
+    "restart_threshold": (
+        "恢复运行温度",
+        "恢复温度",
+        "恢复阈值",
+        "复机温度",
+        "复机线",
+    ),
+    "maintenance_interval": ("检查周期", "保养周期", "保养频率", "检查频率"),
+    "error_meaning": ("故障含义", "错误码含义", "表示什么", "什么故障"),
+    "handling_procedure": ("处置步骤", "处置流程", "怎么处理", "处理步骤"),
+    "approval_condition": ("批准条件", "前置条件", "加班批准"),
+    "application_timing": ("申请时间", "申请时间点", "提前申请", "带薪假申请"),
+    "evaluation_timing": ("评估时间", "完成时间", "评估时间点", "试用期评估"),
+    "physical_weight": ("重量", "整机重量"),
+    "physical_dimensions": ("外形尺寸", "尺寸"),
+}
+_CONFLICT_RESOLUTION_CUES = ("资料冲突", "采信哪个", "没有优先级")
 
 _HISTORY_CONTEXT_MESSAGES = 2
 
@@ -80,21 +130,29 @@ class QueryUnderstandingService:
 
     async def understand(self, request: AnswersStreamRequest) -> QueryUnderstanding:
         query = request.query
-        rule_risk = _rule_risk(query)
-        rule_complexity = _rule_complexity(query)
-        rule_needs_clarification = _rule_needs_clarification(query, request.history)
+        normalized = normalize_query(query)
+        rule_risk = _rule_risk(query, normalized.rewritten_query)
+        rule_complexity = _rule_complexity(normalized.rewritten_query)
+        rule_needs_clarification = _rule_needs_clarification(normalized, request.history)
 
-        rewritten_query = query
+        rewritten_query = normalized.rewritten_query
         llm_result: dict | None = None
-        if request.history or _COREFERENCE_PATTERN.search(query):
-            rewritten_query, llm_result = await self._llm_rewrite(query, request.history)
+        should_rewrite = normalized.ambiguous or (
+            bool(request.history) and _contains_bounded_coreference(query)
+        )
+        if should_rewrite:
+            rewritten_query, llm_result = await self._llm_rewrite(
+                normalized.rewritten_query, request.history
+            )
 
-        risk: Risk = rule_risk or _llm_field(llm_result, "risk", "normal")
-        complexity: Complexity = rule_complexity or _llm_field(llm_result, "complexity", "simple")
-        needs_clarification = (
-            rule_needs_clarification
-            if rule_needs_clarification is not None
-            else bool(llm_result and llm_result.get("needs_clarification", False))
+        llm_risk = _llm_choice(llm_result, "risk", ("normal", "sensitive"), "normal")
+        llm_complexity = _llm_choice(llm_result, "complexity", ("simple", "multi-hop"), "simple")
+        risk: Risk = "sensitive" if rule_risk == "sensitive" else llm_risk
+        complexity: Complexity = "multi-hop" if rule_complexity == "multi-hop" else llm_complexity
+        needs_clarification = bool(
+            normalized.ambiguous
+            or rule_needs_clarification
+            or (llm_result and llm_result.get("needs_clarification") is True)
         )
 
         tokens = normalize_search_text(rewritten_query).split()
@@ -131,28 +189,52 @@ class QueryUnderstandingService:
         return rewritten.strip(), parsed
 
 
-def _rule_risk(query: str) -> Risk | None:
-    return "sensitive" if any(keyword in query for keyword in _SENSITIVE_KEYWORDS) else None
+def _contains_bounded_coreference(query: str) -> bool:
+    return any(phrase in query for phrase in _COREFERENCE_PHRASES)
+
+
+def _rule_risk(raw_query: str, normalized_query: str) -> Risk | None:
+    combined = f"{raw_query}\n{normalized_query}"
+    return "sensitive" if any(phrase in combined for phrase in _SENSITIVE_PHRASES) else None
 
 
 def _rule_complexity(query: str) -> Complexity | None:
-    return (
-        "multi-hop" if any(connective in query for connective in _MULTI_HOP_CONNECTIVES) else None
+    if any(connective in query for connective in _MULTI_HOP_CONNECTIVES):
+        return "multi-hop"
+    if any(cue in query for cue in _CONFLICT_RESOLUTION_CUES):
+        return "multi-hop"
+    return "multi-hop" if len(_intent_dimensions(query)) >= 2 else None
+
+
+def _intent_dimensions(query: str) -> frozenset[str]:
+    return frozenset(
+        code
+        for code, phrases in _INTENT_DIMENSIONS.items()
+        if any(phrase in query for phrase in phrases)
     )
 
 
-def _rule_needs_clarification(query: str, history: list[HistoryMessage]) -> bool | None:
+def _rule_needs_clarification(
+    normalized: QueryNormalization, history: list[HistoryMessage]
+) -> bool | None:
+    if normalized.ambiguous:
+        return True
     if history:
         return None
-    tokens = normalize_search_text(query).split()
+    tokens = normalize_search_text(normalized.rewritten_query).split()
     return True if len(tokens) <= 2 else None
 
 
-def _llm_field(result: dict | None, key: str, default: str) -> str:
+def _llm_choice(
+    result: dict | None,
+    key: str,
+    allowed: tuple[_ChoiceT, ...],
+    default: _ChoiceT,
+) -> _ChoiceT:
     if not result:
         return default
     value = result.get(key)
-    return value if isinstance(value, str) and value else default
+    return value if isinstance(value, str) and value in allowed else default  # type: ignore[return-value]
 
 
 def _build_rewrite_messages(
