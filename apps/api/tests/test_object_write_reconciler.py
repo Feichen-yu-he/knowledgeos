@@ -202,8 +202,9 @@ class ExpiringBatchRepository(FakeRepository):
         self.first_intent_id = items[0].identity.intent_id
         self.first_inspection_started = asyncio.Event()
         self.release_first_inspection = asyncio.Event()
-        self.initial_deadlines: dict[UUID, float] = {}
-        self.deadlines: dict[UUID, float] = {}
+        self.expired_intent_ids: set[UUID] = set()
+        self.claimed_intent_ids: list[UUID] = []
+        self.claimed_after_first_release: list[UUID] = []
 
     async def claim_due(
         self,
@@ -216,11 +217,11 @@ class ExpiringBatchRepository(FakeRepository):
             {"owner": owner, "lease_seconds": lease_seconds, "batch_size": batch_size}
         )
         claimed, self.claimed = self.claimed[:batch_size], self.claimed[batch_size:]
-        claimed_at = time.monotonic()
         for item in claimed:
-            deadline = claimed_at + lease_seconds
-            self.initial_deadlines[item.identity.intent_id] = deadline
-            self.deadlines[item.identity.intent_id] = deadline
+            intent_id = item.identity.intent_id
+            self.claimed_intent_ids.append(intent_id)
+            if self.release_first_inspection.is_set():
+                self.claimed_after_first_release.append(intent_id)
         return claimed
 
     async def inspect_reference(self, *, intent_id: UUID) -> ReferenceInspection:
@@ -228,6 +229,7 @@ class ExpiringBatchRepository(FakeRepository):
         if intent_id == self.first_intent_id:
             self.first_inspection_started.set()
             await self.release_first_inspection.wait()
+            self.expired_intent_ids.add(intent_id)
             return ReferenceInspection(ReferenceStatus.EXACT)
         return ReferenceInspection(ReferenceStatus.ABSENT)
 
@@ -245,19 +247,15 @@ class ExpiringBatchRepository(FakeRepository):
                 "lease_seconds": lease_seconds,
             }
         )
-        now = time.monotonic()
-        if now >= self.deadlines[intent_id]:
-            return False
-        self.deadlines[intent_id] = now + lease_seconds
-        return True
+        return intent_id not in self.expired_intent_ids
 
     async def record_referenced(self, *, intent_id: UUID, owner: str) -> bool:
         self.referenced_calls.append({"intent_id": intent_id, "owner": owner})
-        return time.monotonic() < self.deadlines[intent_id]
+        return intent_id not in self.expired_intent_ids
 
     async def record_cleaned(self, *, intent_id: UUID, owner: str) -> bool:
         self.cleaned_calls.append({"intent_id": intent_id, "owner": owner})
-        return time.monotonic() < self.deadlines[intent_id]
+        return intent_id not in self.expired_intent_ids
 
 
 class KeyedExactStorage:
@@ -266,7 +264,6 @@ class KeyedExactStorage:
         self.stat_counts = {key: 0 for key in self.items}
         self.stat_calls: list[str] = []
         self.delete_calls: list[str] = []
-        self.delete_started_at: dict[str, float] = {}
 
     async def stat_object(self, *, key: str) -> StoredObject | None:
         self.stat_calls.append(key)
@@ -277,7 +274,6 @@ class KeyedExactStorage:
 
     async def delete_object(self, *, key: str) -> None:
         self.delete_calls.append(key)
-        self.delete_started_at[key] = time.monotonic()
 
 
 class BlockingThreadDeleteStorage(FakeStorage):
@@ -789,10 +785,7 @@ async def test_slow_first_item_does_not_age_later_claim_before_delete() -> None:
     reconciler.lease_seconds = 0.05
     task = asyncio.create_task(reconciler.reconcile_once())
     await asyncio.wait_for(repository.first_inspection_started.wait(), timeout=1)
-    first_deadline = repository.initial_deadlines[items[0].identity.intent_id]
-
-    remaining = max(0.0, first_deadline - time.monotonic())
-    await asyncio.sleep(remaining + 0.01)
+    assert repository.claimed_intent_ids == [items[0].identity.intent_id]
     repository.release_first_inspection.set()
     counts = await task
 
@@ -806,8 +799,8 @@ async def test_slow_first_item_does_not_age_later_claim_before_delete() -> None:
         }
     )
     assert [call["batch_size"] for call in repository.claim_calls] == [1, 1]
-    assert repository.initial_deadlines[second_id] > first_deadline
-    assert storage.delete_started_at[second_key] < repository.initial_deadlines[second_id]
+    assert repository.claimed_after_first_release == [second_id]
+    assert storage.delete_calls == [second_key]
 
 
 @pytest.mark.asyncio
